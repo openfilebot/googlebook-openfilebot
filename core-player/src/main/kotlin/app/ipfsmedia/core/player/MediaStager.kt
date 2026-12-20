@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -325,7 +327,14 @@ class MediaStager @Inject constructor(
             return StreamingPreparation.PlayFile(existing)
         }
         val contentKey = if (ctx.media.isEncrypted) ensureKeyStage(ctx) else null
-        // Seekable streaming first: foc's demand-prioritized transfer serves the head,
+        // FBL first when the record is a large file: many pieces under one root
+        // CID, streamed on demand through the manifest. A non-FBL record opens
+        // to null here and continues down the legacy paths unchanged.
+        tryFblStreaming(ctx, request, contentKey)?.let { preparation ->
+            _states.update { it - request.recordKey }
+            return preparation
+        }
+        // Seekable streaming next: foc's demand-prioritized transfer serves the head,
         // a trailing container index, and the playhead on demand while the rest of the
         // piece downloads in the background. Only when that cannot open do we fall back
         // to fetching the whole piece before playback.
@@ -349,6 +358,65 @@ class MediaStager @Inject constructor(
             scope.launch { runCatching { stage(request) } }
         }
         return preparation
+    }
+
+    /**
+     * The record's FBL source, or null when the record is not a large file.
+     *
+     * Only gated records can resolve: they carry a real `piece` locator (the
+     * manifest piece) alongside the `fcid` root. Clear records carry `fcid`
+     * alone — no manifest locator exists in ARKIV_FORMAT 2.0.0 — so they keep
+     * the legacy path, exactly as haven-cli resolves them only via its local
+     * DB. [HavenCache.openFblPiece] applies the dag-cbor candidate pre-filter
+     * and the manifest index block decides; a non-manifest piece is null.
+     */
+    private suspend fun openFblSource(ctx: StageContext): haven.mobile.core.cache.PieceByteSource? {
+        val rootCid = ctx.media.filecoinCid ?: return null
+        if (ctx.piece.unixFsRoot != null) return null // clear record: root-derived ref, no manifest locator
+        if (!ctx.piece.pieceCid.startsWith("bafkzcib")) return null
+        return runCatching { havenCache.openFblPiece(rootCid, ctx.piece) }.getOrNull()
+    }
+
+    /** The FBL stored blob as a sequential flow, for the staged materialize path. */
+    private fun fblPayloadFlow(source: haven.mobile.core.cache.PieceByteSource): Flow<ByteArray> = flow {
+        var offset = 0L
+        while (true) {
+            val chunk = source.readAt(offset, FBL_READ_CHUNK_BYTES)
+            if (chunk.isEmpty()) break
+            emit(chunk)
+            offset += chunk.size
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Attempts FBL streaming playback for a large file: the manifest and each
+     * leaf piece are fetched on demand through foc-cache, and the stored blob
+     * (ciphertext for gated records) range-decrypts exactly like a raw
+     * single-piece blob. Returns null (caller falls back) when the record is
+     * not an FBL file or the blob is not a seekable Scheme 2 stream.
+     */
+    private suspend fun tryFblStreaming(
+        ctx: StageContext,
+        request: StageRequest,
+        contentKey: ByteArray?,
+    ): StreamingPreparation? {
+        val fbl = openFblSource(ctx) ?: return null
+        publish(ctx.recordKey, StageState.Working(StageStep.FETCHING, totalBytes = ctx.totalBytes))
+        val source = ProgressiveCarFeeRangeSource(fbl)
+        return try {
+            sessionPreparation(ctx, request, contentKey, source, pieceSource = fbl)
+        } catch (e: CancellationException) {
+            runCatching { source.close() }
+            throw e
+        } catch (e: Exception) {
+            Timber.tag(TAG).i(
+                "FBL streaming unavailable for %s, falling back: %s",
+                ctx.recordKey,
+                e.message,
+            )
+            runCatching { source.close() }
+            null
+        }
     }
 
     /**
@@ -439,12 +507,19 @@ class MediaStager @Inject constructor(
 
             // Stage 2: Ensure the raw CAR piece is in HavenCache.
             // Independent of decryption: once fetched, the raw bytes stay cached on disk even
-            // if a later stage is cancelled or fails.
-            val pieceFetchedFromNetwork = ensurePieceCachedStage(ctx)
+            // if a later stage is cancelled or fails. FBL large files have no single
+            // piece to install — their leaves cache inside foc as they are read — so
+            // an opened FBL source replaces this stage.
+            val fblSource = openFblSource(ctx)
+            val pieceFetchedFromNetwork = if (fblSource != null) {
+                false
+            } else {
+                ensurePieceCachedStage(ctx)
+            }
 
             // Stage 3: Materialize playable plaintext from the cached piece into either
             // UnlockedStore ("Keep unlocked content" on) or PlaintextSpool (off).
-            val playableFile = materializePlayableStage(ctx, contentKey)
+            val playableFile = materializePlayableStage(ctx, contentKey, fblSource)
 
             // Stage 4: Extract chapters & artwork, update residency, and emit Staged.
             val finished = indexAndEmitStage(ctx, playableFile, newlyFetched = pieceFetchedFromNetwork || havenCache.storesUnlocked())
@@ -579,7 +654,11 @@ class MediaStager @Inject constructor(
 
     // ── Stage 3: Materialize Playable File (CAR Strip + Optional Decrypt) ───────────────────
 
-    private suspend fun materializePlayableStage(ctx: StageContext, contentKey: ByteArray?): File {
+    private suspend fun materializePlayableStage(
+        ctx: StageContext,
+        contentKey: ByteArray?,
+        fblSource: haven.mobile.core.cache.PieceByteSource? = null,
+    ): File {
         val keepUnlocked = havenCache.storesUnlocked()
         val cid = ctx.piece.pieceCid
 
@@ -592,9 +671,15 @@ class MediaStager @Inject constructor(
 
         var carReceived = 0L
         var carEmitted = 0L
-        val payload = havenCache.stream(ctx.piece).stripCarContainer { received, emitted ->
-            carReceived = received
-            carEmitted = emitted
+        // FBL large files have no CAR container to strip: the source already
+        // serves the stored blob in order, leaf by leaf.
+        val payload: Flow<ByteArray> = if (fblSource != null) {
+            fblPayloadFlow(fblSource)
+        } else {
+            havenCache.stream(ctx.piece).stripCarContainer { received, emitted ->
+                carReceived = received
+                carEmitted = emitted
+            }
         }
         val step = if (contentKey != null) StageStep.UNLOCKING else StageStep.PREPARING
         val plaintext: Flow<ByteArray> = if (contentKey != null) {
@@ -615,6 +700,7 @@ class MediaStager @Inject constructor(
         } else {
             plaintextSpool.write(cid, plaintext, onProgress)
         }
+        runCatching { fblSource?.close() }
 
         return writeResult.getOrElse { error ->
             if (contentKey != null) {
@@ -705,5 +791,6 @@ class MediaStager @Inject constructor(
         const val FAILURE_MEMO_MS = 8_000L
         const val REPORT_EVERY_BYTES = 1L shl 20
         const val FEE_TAG_ENCRYPT = 96L
+        const val FBL_READ_CHUNK_BYTES = 256 * 1024
     }
 }

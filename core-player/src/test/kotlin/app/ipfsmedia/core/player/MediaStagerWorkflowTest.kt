@@ -5,6 +5,7 @@ import cloud.filecoin.foc.cache.PieceRef
 import cloud.filecoin.foc.cache.PieceTransform
 import haven.mobile.core.cache.CacheSpace
 import haven.mobile.core.cache.HavenCache
+import haven.mobile.core.cache.PieceByteSource
 import haven.mobile.core.cache.PlaintextSpool
 import haven.mobile.core.cache.UnlockedStore
 import haven.mobile.core.cache.mirror.MediaRepository
@@ -190,6 +191,45 @@ class MediaStagerWorkflowTest {
         assertArrayEquals(expectedPlain, spooledFile.readBytes())
     }
 
+    @Test
+    fun `FBL large file stages from its leaves without fetching a whole piece`() = runBlocking {
+        val manifestPiece = "bafkzcibmanifestpiece"
+        val rootCid = "bafyreifblrootcid"
+        val fblItem = record("big-1", gated = true, pieceCid = manifestPiece)
+            .copy(filecoinCid = rootCid)
+        val fblCache = FakeHavenCache(
+            keepUnlocked = true,
+            // The manifest piece answers the key-stage availability probe; it is
+            // never fetched as a whole piece.
+            remotePieces = mapOf(manifestPiece to byteArrayOf(1)),
+            fblBlobs = mapOf(rootCid to rawBytes),
+        )
+        val fblLibrary = mockk<LibraryRepository>(relaxed = true) {
+            every { state } returns MutableStateFlow(catalogue(fblItem, member = true))
+            every { mediaItem(fblItem.id) } returns fblItem
+        }
+        val fblStager = MediaStager(
+            havenAol = fakeAol,
+            havenCache = fblCache,
+            unlockedStore = fakeUnlocked,
+            havenCipher = XorCipher,
+            plaintextSpool = fakeSpool,
+            aesKeyCache = aesKeyCache,
+            mediaRepository = mediaRepository,
+            libraryRepository = fblLibrary,
+            walletSession = walletSession,
+            artwork = artwork,
+            scope = scope,
+        )
+
+        fblStager.approveSignature(fblItem.id)
+        val playable = fblStager.stage(StageRequest(fblItem.id))
+
+        assertArrayEquals(expectedPlain, playable.readBytes())
+        assertEquals(0, fblCache.fetchCalls, "FBL staging must not fetch a single whole piece")
+        assertTrue(fakeUnlocked.exists(manifestPiece))
+    }
+
     // ── Test Doubles ────────────────────────────────────────────────────────────────────────
 
     private object XorCipher : HavenCipher {
@@ -224,11 +264,26 @@ class MediaStagerWorkflowTest {
     private class FakeHavenCache(
         var keepUnlocked: Boolean,
         private val remotePieces: Map<String, ByteArray>,
+        private val fblBlobs: Map<String, ByteArray> = emptyMap(),
     ) : HavenCache {
         private val stored = LinkedHashMap<String, ByteArray>()
         var fetchCalls = 0
         var availabilityProbes = 0
         var failNextFetch: Throwable? = null
+
+        override suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? {
+            val blob = fblBlobs[rootCid] ?: return null
+            return object : PieceByteSource {
+                override val totalBytes: Long = blob.size.toLong()
+                override fun readAt(offset: Long, length: Int): ByteArray {
+                    if (offset >= blob.size) return ByteArray(0)
+                    val end = minOf(blob.size.toLong(), offset + length).toInt()
+                    return blob.copyOfRange(offset.toInt(), end)
+                }
+                override fun awaitTotalBytes(): Long = blob.size.toLong()
+                override fun close() = Unit
+            }
+        }
 
         override suspend fun get(ref: PieceRef): Result<ByteArray> =
             fetch(ref).map { stored.getValue(ref.pieceCid) }

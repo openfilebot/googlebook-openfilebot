@@ -62,6 +62,18 @@ interface HavenCache {
      * consumers attached continues uninterrupted.
      */
     suspend fun openSeekablePiece(ref: PieceRef): PieceByteSource? = null
+
+    /**
+     * Opens a file stored as many pieces under one FBL root CID (`fbl-v1`) as a
+     * random-access [PieceByteSource] over its stored bytes (foc-cache 0.10.0
+     * `openFbl`): [manifestRef] locates the manifest piece — for gated Haven
+     * records the existing `piece` locator already points at it — whose index
+     * block rebuilds the ordered leaf→piece list. Returns null when [rootCid]
+     * is not an FBL root candidate or the fetched piece carries no index block,
+     * so callers keep their legacy single-piece path. Defaults to null so fakes
+     * and tests need not implement it.
+     */
+    suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? = null
     suspend fun remove(pieceCid: String)
     suspend fun space(): CacheSpace
     suspend fun clearFor(walletAddress: String)

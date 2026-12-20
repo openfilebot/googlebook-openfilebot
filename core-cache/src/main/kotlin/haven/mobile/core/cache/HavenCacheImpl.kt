@@ -189,6 +189,27 @@ class HavenCacheImpl @Inject constructor(
             SeekablePieceSource(requireFocCache().openSeekable(ref))
         }
 
+    override suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? =
+        withContext(Dispatchers.IO) {
+            // Cheap pre-filter only: the manifest's index block is the proof,
+            // and foc's openFbl raises when it is absent (not an FBL manifest),
+            // which maps to null here so the caller keeps its legacy path.
+            if (!cloud.filecoin.foc.cache.FblCids.isFblRootCandidate(rootCid)) {
+                return@withContext null
+            }
+            runCatching {
+                FblPieceSource(requireFocCache().openFbl(rootCid, manifestRef))
+            }.getOrElse { error ->
+                if (error is cloud.filecoin.foc.cache.FblException ||
+                    error is cloud.filecoin.foc.cache.CarException
+                ) {
+                    null
+                } else {
+                    throw error
+                }
+            }
+        }
+
     override suspend fun fetch(ref: PieceRef): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching { requireFocCache().fetch(ref) }
             .map { }
