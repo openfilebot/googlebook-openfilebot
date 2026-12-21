@@ -1,7 +1,7 @@
 package app.ipfsmedia.core.design
 
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.computedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,7 +92,9 @@ class DragController {
     private var liftedAt: Offset = Offset.Zero
     private val targets = mutableStateMapOf<Any, TargetRegistration>()
 
-    internal val hoveredRegistration: TargetRegistration? by derivedStateOf {
+    // computedStateOf (Compose 1.13+) avoids derivedStateOf cache-invalidation churn while
+    // `pointer` updates on every drag frame.
+    internal val hoveredRegistration: TargetRegistration? by computedStateOf {
         if (phase != DragPhase.Carrying) {
             null
         } else {
@@ -105,12 +107,12 @@ class DragController {
     }
 
     /** The target under the carried item, if any. */
-    val hoveredTarget: DropTarget? by derivedStateOf {
+    val hoveredTarget: DropTarget? by computedStateOf {
         hoveredRegistration?.targetAt?.invoke(pointer)
     }
 
     /** What letting go right now would do. */
-    val hoveredVerdict: DropVerdict? by derivedStateOf {
+    val hoveredVerdict: DropVerdict? by computedStateOf {
         val payload = held?.payload
         val target = hoveredTarget
         if (payload == null || target == null) null else dropVerdict(payload, target)

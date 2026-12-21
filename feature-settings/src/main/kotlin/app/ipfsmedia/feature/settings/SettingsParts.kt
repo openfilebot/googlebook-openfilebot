@@ -3,7 +3,8 @@ package app.ipfsmedia.feature.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -74,9 +75,12 @@ fun SettingChoice(
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
         SettingText(title = title, description = description)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-            verticalArrangement = Arrangement.spacedBy(Space.x1),
+        FlexBox(
+            config = {
+                wrap(FlexWrap.Wrap)
+                columnGap(Space.x2)
+                rowGap(Space.x1)
+            },
         ) {
             options.forEachIndexed { index, option ->
                 FilterChip(
@@ -101,9 +105,12 @@ fun SettingMultiChoice(
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.x2)) {
         SettingText(title = title, description = description)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-            verticalArrangement = Arrangement.spacedBy(Space.x1),
+        FlexBox(
+            config = {
+                wrap(FlexWrap.Wrap)
+                columnGap(Space.x2)
+                rowGap(Space.x1)
+            },
         ) {
             options.forEachIndexed { index, option ->
                 val on = index in selected

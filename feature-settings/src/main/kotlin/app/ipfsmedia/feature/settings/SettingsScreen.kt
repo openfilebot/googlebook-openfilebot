@@ -2,7 +2,8 @@ package app.ipfsmedia.feature.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -207,9 +208,11 @@ private fun StoragePanel(
             onCheckedChange = viewModel::setClearOnDisconnect,
         )
         HorizontalDivider(color = colors.border)
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-            verticalArrangement = Arrangement.spacedBy(Space.x2),
+        FlexBox(
+            config = {
+                wrap(FlexWrap.Wrap)
+                gap(Space.x2)
+            },
         ) {
             OutlinedButton(onClick = viewModel::clearExpired, enabled = !clearing) { Text("Remove expired content") }
             OutlinedButton(onClick = onClearEverything, enabled = !clearing) { Text("Remove everything from this device") }

@@ -45,8 +45,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,7 +94,10 @@ fun DragHost(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .onGloballyPositioned { origin = it.positionInRoot() }
+                .onLayoutRectChanged { bounds ->
+                    val topLeft = bounds.positionInRoot
+                    origin = Offset(topLeft.x.toFloat(), topLeft.y.toFloat())
+                }
                 .onPreviewKeyEvent { event ->
                     // Escape cancels a move. It is never a general Back.
                     if (controller.isActive && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
@@ -167,7 +169,9 @@ private fun Tray(held: Held, controller: DragController, onChoose: (Destination)
     val firstSlot = remember { FocusRequester() }
     // Opened from the keyboard, the tray takes focus so its slots can be reached with Tab and arrows.
     LaunchedEffect(controller.isTrayOpen) {
-        if (controller.isTrayOpen) runCatching { firstSlot.requestFocus() }
+        if (controller.isTrayOpen) {
+            runCatching { firstSlot.requestFocus() }
+        }
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (controller.isTrayOpen) {
@@ -242,6 +246,7 @@ private fun TraySlot(
         },
         modifier = modifier
             .size(width = Sizes.traySlotWidth, height = Sizes.traySlotHeight)
+            .cursor(if (option.enabled && controller.isTrayOpen) Cursor.Hand else null)
             .dropTarget(id = id, target = target)
             .semantics {
                 contentDescription = option.refusal?.let { "${option.label}. $it" } ?: option.label

@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +69,11 @@ fun SeekBar(
     val fraction = dragging ?: if (duration == null) 0f else (position.toFloat() / duration).coerceIn(0f, 1f)
     val shownMs = if (duration != null) (fraction * duration).toLong() else position
 
+    val sliderState = remember { SliderState(value = fraction) }
+    SideEffect {
+        if (dragging == null) sliderState.value = fraction
+    }
+
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -76,8 +83,11 @@ fun SeekBar(
             Text(text = formatClock(shownMs), style = AppType.clock, color = colors.textSecondary)
         }
         Slider(
-            value = fraction,
-            onValueChange = { dragging = it },
+            state = sliderState,
+            onValueChange = {
+                sliderState.value = it
+                dragging = it
+            },
             onValueChangeFinished = {
                 val target = dragging
                 if (target != null && duration != null) currentOnSeek((target * duration).toLong())
@@ -127,6 +137,11 @@ fun VolumeControl(
     val wheel: (Int) -> Unit = { direction ->
         currentOnVolume((currentVolume + direction * Gestures.WHEEL_VOLUME_STEP).coerceIn(0f, 1f))
     }
+    val clampedVolume = volume.coerceIn(0f, 1f)
+    val volumeSliderState = remember { SliderState(value = clampedVolume) }
+    SideEffect {
+        if (!volumeSliderState.isDragging) volumeSliderState.value = clampedVolume
+    }
     Row(
         modifier = modifier.onMouseWheel(wheel),
         verticalAlignment = Alignment.CenterVertically,
@@ -142,8 +157,11 @@ fun VolumeControl(
             shortcut = ShortcutAction.MUTE,
         )
         Slider(
-            value = volume.coerceIn(0f, 1f),
-            onValueChange = onVolume,
+            state = volumeSliderState,
+            onValueChange = {
+                volumeSliderState.value = it
+                onVolume(it)
+            },
             colors = SliderDefaults.colors(
                 thumbColor = colors.accent,
                 activeTrackColor = colors.accent,

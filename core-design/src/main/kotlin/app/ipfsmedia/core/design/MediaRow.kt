@@ -239,10 +239,11 @@ private fun RowBody(
             if (grip) {
                 // The grip moves the row at once: no long-press, and it never fights scrolling.
                 val gripState = remember { PickUpState() }
+                val carrying = LocalDragController.current.isCarrying
                 Box(
                     modifier = Modifier
                         .size(Sizes.touchTarget)
-                        .cursor(Cursor.Grab)
+                        .cursor(if (carrying) Cursor.Grabbing else Cursor.Grab)
                         .pickUpSource(state = gripState, payload = payload, origin = origin, immediate = true)
                         .semantics { contentDescription = "Move" },
                     contentAlignment = Alignment.Center,

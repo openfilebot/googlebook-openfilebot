@@ -12,7 +12,8 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -276,9 +277,12 @@ fun HomeScreen() {
                 ) {
                     SectionHeader(title = "Latest uploads", count = feed.size.takeIf { all.isNotEmpty() })
                     if (all.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.x3),
-                            verticalArrangement = Arrangement.spacedBy(Space.x2),
+                        FlexBox(
+                            config = {
+                                wrap(FlexWrap.Wrap)
+                                columnGap(Space.x3)
+                                rowGap(Space.x2)
+                            },
                         ) {
                             SegmentedSwitch(options = FEED_KIND_LABELS, selectedIndex = kindIndex, onSelect = { kindIndex = it })
                             if (filterDaos.size > 1) {
@@ -415,13 +419,14 @@ private fun ShelfGrip(title: String, onMove: (delta: Int) -> Unit) {
     val threshold = with(LocalDensity.current) { Gestures.shelfMoveDistance.toPx() }
     val currentOnMove by rememberUpdatedState(onMove)
     var travelled by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .size(Sizes.touchTarget)
             .clip(Radius.md)
-            .background(if (focused || hovered) colors.inset else Color.Transparent)
-            .cursor(Cursor.Grab)
+            .background(if (focused || hovered || dragging) colors.inset else Color.Transparent)
+            .cursor(if (dragging) Cursor.Grabbing else Cursor.Grab)
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.toChord()?.let { shortcutFor(it, ShortcutScope.ITEM) }) {
@@ -449,7 +454,11 @@ private fun ShelfGrip(title: String, onMove: (delta: Int) -> Unit) {
                 },
                 // A grip moves at once: no long-press, and it never competes with scrolling.
                 startDragImmediately = true,
-                onDragStopped = { travelled = 0f },
+                onDragStarted = { dragging = true },
+                onDragStopped = {
+                    dragging = false
+                    travelled = 0f
+                },
             )
             .semantics {
                 contentDescription = "Move $title"

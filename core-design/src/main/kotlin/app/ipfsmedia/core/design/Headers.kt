@@ -4,7 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.FlexBox
+import androidx.compose.foundation.layout.FlexWrap
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -120,9 +121,12 @@ fun HeroHeader(
                         )
                     }
                     if (facts != null) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(Space.x2),
-                            verticalArrangement = Arrangement.spacedBy(Space.x2),
+                        FlexBox(
+                            config = {
+                                wrap(FlexWrap.Wrap)
+                                columnGap(Space.x2)
+                                rowGap(Space.x2)
+                            },
                         ) { facts() }
                     }
                     if (actions != null) {

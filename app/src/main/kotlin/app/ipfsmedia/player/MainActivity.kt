@@ -3,7 +3,6 @@ package app.ipfsmedia.player
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.KeyEvent
@@ -90,9 +89,10 @@ class MainActivity : ComponentActivity() {
     private var pipAspect: Rational? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Edge to edge is mandatory at this target level; the shell keeps clear of the system
-        // bars and of the caption bar a desktop window has.
+        // Edge to edge is unconditional on Android 17; keep bottom navigation bar contrast off
+        // so the app's own bottom bar color runs cleanly to the window edge.
         enableEdgeToEdge()
+        window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
 
         registerWithWallet()
@@ -249,16 +249,8 @@ class MainActivity : ComponentActivity() {
     private fun pictureInPictureParams(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
         pipAspect?.let(builder::setAspectRatio)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setAutoEnterEnabled(pipWanted)
+        builder.setAutoEnterEnabled(pipWanted)
         return builder.build()
-    }
-
-    /** Before API 31 there is no automatic entry, so it is asked for as the user leaves. */
-    override fun onUserLeaveHint() {
-        super.onUserLeaveHint()
-        if (pipWanted && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            runCatching { enterPictureInPictureMode(pictureInPictureParams()) }
-        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {

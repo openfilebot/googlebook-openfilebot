@@ -1,16 +1,14 @@
 package app.ipfsmedia.core.design
 
 import android.content.ClipData
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
-import kotlinx.coroutines.launch
 import android.content.res.Configuration
 import android.view.PointerIcon as PlatformPointerIcon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.UiMediaScope
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.isAltPressed
@@ -19,18 +17,22 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.mediaQuery
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import app.ipfsmedia.core.library.KeyChord
 import app.ipfsmedia.core.library.ShortcutKey
+import kotlinx.coroutines.launch
 
 /**
  * What the user has to hand, as far as the interface cares.
  *
- * The plan reads this from Compose's `mediaQuery`, which is experimental; this wrapper is the
- * "one small wrapper of our own" it asks for. It reads the same facts from the platform
- * configuration instead, which has reported them since API 1 and updates when a keyboard is
- * attached or folded away. Swapping the source later touches only this file.
+ * Uses Compose's `mediaQuery` API for hardware keyboard, pointer precision, and posture.
+ * Because `pointerPrecision` reports only the highest-precision pointing device available
+ * (so a Googlebook with both a trackpad and a touchscreen reports `Fine`), touch presence
+ * is still read from `LocalConfiguration.current.touchscreen`.
  */
 @Immutable
 data class InputKind(
@@ -38,19 +40,26 @@ data class InputKind(
     val hasKeyboard: Boolean,
     /** There is a touchscreen: keep rows roomy and never rely on hover. */
     val hasTouch: Boolean,
+    /** A high-precision pointer (mouse or trackpad) is available. */
+    val hasFinePointer: Boolean = false,
 ) {
     /** Touch is the only way in: no pointer to hover with, no keys. */
-    val touchOnly: Boolean get() = hasTouch && !hasKeyboard
+    val touchOnly: Boolean get() = hasTouch && !hasKeyboard && !hasFinePointer
 }
 
 @Composable
 fun rememberInputKind(): InputKind {
-    val configuration = LocalConfiguration.current
-    val keyboard = configuration.keyboard == Configuration.KEYBOARD_QWERTY &&
-        configuration.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
-    val touch = configuration.touchscreen != Configuration.TOUCHSCREEN_NOTOUCH
-    return remember(keyboard, touch) { InputKind(hasKeyboard = keyboard, hasTouch = touch) }
+    val keyboard = mediaQuery { keyboardKind == UiMediaScope.KeyboardKind.Physical }
+    val finePointer = mediaQuery { pointerPrecision == UiMediaScope.PointerPrecision.Fine }
+    val touch = LocalConfiguration.current.touchscreen != Configuration.TOUCHSCREEN_NOTOUCH
+    return remember(keyboard, touch, finePointer) {
+        InputKind(hasKeyboard = keyboard, hasTouch = touch, hasFinePointer = finePointer)
+    }
 }
+
+/** Whether the window is currently folded in a tabletop posture (hinge horizontal, half-opened). */
+@Composable
+fun isTabletopPosture(): Boolean = mediaQuery { windowPosture.isTabletop }
 
 /**
  * This key event as a chord the shortcut table understands, or null for a key it does not use.
@@ -126,7 +135,6 @@ fun rememberCopyText(): (String) -> Unit {
     return remember(clipboard, scope) {
         { text: String ->
             scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("", text))) }
-            Unit
         }
     }
 }

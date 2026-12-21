@@ -1,6 +1,8 @@
 package app.ipfsmedia.player
 
 import android.app.Application
+import androidx.compose.ui.ComposeUiFlags
+import androidx.compose.ui.ExperimentalComposeUiApi
 import dagger.hilt.android.HiltAndroidApp
 import haven.mobile.core.wallet.WalletSession
 import timber.log.Timber
@@ -17,7 +19,10 @@ class IpfsMediaApp : Application() {
     @Inject
     lateinit var walletSession: WalletSession
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate() {
+        // Enable Compose mediaQuery / derivedMediaQuery integration before any window composes.
+        ComposeUiFlags.isMediaQueryIntegrationEnabled = true
         super.onCreate()
         if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
         CrashNote.install(this)

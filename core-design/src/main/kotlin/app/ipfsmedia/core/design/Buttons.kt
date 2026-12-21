@@ -80,6 +80,7 @@ fun IconAction(
             colors = IconButtonDefaults.iconButtonColors(contentColor = content),
             modifier = modifier
                 .size(Sizes.touchTarget)
+                .cursor(if (enabled) Cursor.Hand else null)
                 .semantics {
                     contentDescription = label
                     if (selected) stateDescription = "On"
@@ -108,23 +109,33 @@ fun PlayPauseButton(
     large: Boolean = false,
 ) {
     val colors = appColors
-    FilledIconButton(
-        onClick = onClick,
-        shapes = IconButtonDefaults.shapes(),
-        enabled = enabled,
-        colors = IconButtonDefaults.filledIconButtonColors(
-            containerColor = colors.textPrimary,
-            contentColor = colors.ground,
-        ),
-        modifier = modifier
-            .size(if (large) Sizes.playButtonLarge else Sizes.playButton)
-            .semantics { contentDescription = if (showsPause) "Pause" else "Play" },
+    val input = LocalInputKind.current
+    val label = if (showsPause) "Pause" else "Play"
+    val tooltip = withShortcutHint(label, ShortcutAction.PLAY_PAUSE, input.hasKeyboard)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(tooltip) } },
+        state = rememberTooltipState(),
     ) {
-        Icon(
-            imageVector = if (showsPause) AppIcons.Pause else AppIcons.Play,
-            contentDescription = null,
-            modifier = Modifier.size(if (large) Sizes.iconLarge + Space.x2 else Sizes.iconLarge),
-        )
+        FilledIconButton(
+            onClick = onClick,
+            shapes = IconButtonDefaults.shapes(),
+            enabled = enabled,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = colors.textPrimary,
+                contentColor = colors.ground,
+            ),
+            modifier = modifier
+                .size(if (large) Sizes.playButtonLarge else Sizes.playButton)
+                .cursor(if (enabled) Cursor.Hand else null)
+                .semantics { contentDescription = label },
+        ) {
+            Icon(
+                imageVector = if (showsPause) AppIcons.Pause else AppIcons.Play,
+                contentDescription = null,
+                modifier = Modifier.size(if (large) Sizes.iconLarge + Space.x2 else Sizes.iconLarge),
+            )
+        }
     }
 }
 
@@ -142,7 +153,7 @@ fun AccentButton(
         onClick = onClick,
         enabled = enabled,
         colors = ButtonDefaults.buttonColors(containerColor = colors.accentFill, contentColor = colors.onAccentFill),
-        modifier = modifier,
+        modifier = modifier.cursor(if (enabled) Cursor.Hand else null),
     ) {
         if (icon != null) {
             Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(Sizes.icon))

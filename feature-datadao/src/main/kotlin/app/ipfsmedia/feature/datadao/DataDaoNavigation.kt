@@ -1,5 +1,6 @@
 package app.ipfsmedia.feature.datadao
 
+import app.ipfsmedia.core.navigation.AdaptiveScenes
 import app.ipfsmedia.core.navigation.DataDaoRoute
 import app.ipfsmedia.core.navigation.DataDaosRoute
 import app.ipfsmedia.core.navigation.EntryProviderInstaller
@@ -16,7 +17,11 @@ object DataDaoNavigation {
     @IntoSet
     @Provides
     fun provideDataDaoEntries(): EntryProviderInstaller = {
-        entry<DataDaosRoute> { DataDaosScreen() }
-        entry<DataDaoRoute> { key -> DataDaoScreen(daoKey = key.daoKey, initialTab = key.tab) }
+        entry<DataDaosRoute>(metadata = AdaptiveScenes.listPane(sceneKey = "datadaos")) {
+            DataDaosScreen()
+        }
+        entry<DataDaoRoute>(metadata = AdaptiveScenes.detailPane(sceneKey = "datadaos")) { key ->
+            DataDaoScreen(daoKey = key.daoKey, initialTab = key.tab)
+        }
     }
 }

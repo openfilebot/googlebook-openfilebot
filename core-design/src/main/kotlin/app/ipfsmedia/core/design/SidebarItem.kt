@@ -132,6 +132,7 @@ fun SidebarItem(
             modifier = modifier
                 .fillMaxWidth()
                 .heightIn(min = if (input.touchOnly) Sizes.touchTarget else Sizes.sidebarItemHeight)
+                .cursor(if (payload != null && controller.isCarrying) Cursor.Grabbing else Cursor.Hand)
                 .alpha(if (visual.dimmed) DIMMED_ALPHA else 1f)
                 .then(if (dropTarget != null) Modifier.dropTarget(dropTarget, dropId, onRest) else Modifier)
                 .onPreviewKeyEvent { event ->

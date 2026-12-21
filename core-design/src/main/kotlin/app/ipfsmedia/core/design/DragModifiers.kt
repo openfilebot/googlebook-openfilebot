@@ -5,7 +5,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,17 +24,31 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onLayoutRectChanged
+import androidx.compose.ui.layout.registerOnLayoutRectChanged
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.spatial.RelativeLayoutBounds
 import app.ipfsmedia.core.library.DragPayload
 import app.ipfsmedia.core.library.DropTarget
 import app.ipfsmedia.core.library.Origin
 
+private fun RelativeLayoutBounds.toRootRect(): Rect = Rect(
+    left = boundsInRoot.left.toFloat(),
+    top = boundsInRoot.top.toFloat(),
+    right = boundsInRoot.right.toFloat(),
+    bottom = boundsInRoot.bottom.toFloat(),
+)
+
 /**
  * Makes this a place a carried item can be put ([target] says which).
+ * Implemented with `Modifier.Node` + `registerOnLayoutRectChanged` (no `Modifier.composed`
+ * subcomposition overhead or continuous `onGloballyPositioned` callbacks).
  *
  * @param id identity of this registration; pass the same value to [DragController.visualFor] to
  *   learn whether the item is over it. A fresh one is made when omitted.
@@ -45,21 +58,73 @@ fun Modifier.dropTarget(
     target: DropTarget,
     id: Any? = null,
     onRest: (() -> Unit)? = null,
-): Modifier = composed {
-    val controller = LocalDragController.current
-    val key = id ?: remember { Any() }
-    val currentTarget by rememberUpdatedState(target)
-    val currentOnRest by rememberUpdatedState(onRest)
-    DisposableEffect(controller, key) {
-        onDispose { controller.unregister(key) }
+): Modifier = this then DropTargetElement(target = target, id = id, onRest = onRest)
+
+private data class DropTargetElement(
+    val target: DropTarget,
+    val id: Any?,
+    val onRest: (() -> Unit)?,
+) : ModifierNodeElement<DropTargetNode>() {
+    override fun create() = DropTargetNode(target = target, id = id, onRest = onRest)
+
+    override fun update(node: DropTargetNode) {
+        node.update(target = target, id = id, onRest = onRest)
     }
-    onGloballyPositioned { coordinates ->
-        controller.register(
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "dropTarget"
+        properties["target"] = target
+        properties["id"] = id
+    }
+}
+
+private class DropTargetNode(
+    var target: DropTarget,
+    var id: Any?,
+    var onRest: (() -> Unit)?,
+) : Modifier.Node(), CompositionLocalConsumerModifierNode {
+    private var controller: DragController? = null
+    private var registrationId: Any = id ?: Any()
+    private var rectHandle: DelegatableNode.RegistrationHandle? = null
+    private var lastBounds: Rect = Rect.Zero
+
+    override fun onAttach() {
+        controller = currentValueOf(LocalDragController)
+        registrationId = id ?: Any()
+        rectHandle = registerOnLayoutRectChanged(throttleMillis = 0L, debounceMillis = 0L) { bounds ->
+            lastBounds = bounds.toRootRect()
+            publish()
+        }
+    }
+
+    override fun onDetach() {
+        rectHandle?.unregister()
+        rectHandle = null
+        controller?.unregister(registrationId)
+        controller = null
+    }
+
+    fun update(target: DropTarget, id: Any?, onRest: (() -> Unit)?) {
+        val prevId = registrationId
+        val nextId = id ?: prevId
+        this.target = target
+        this.id = id
+        this.onRest = onRest
+        if (nextId != prevId) {
+            controller?.unregister(prevId)
+            registrationId = nextId
+        }
+        if (isAttached && !lastBounds.isEmpty) publish()
+    }
+
+    private fun publish() {
+        val activeController = controller ?: return
+        activeController.register(
             TargetRegistration(
-                id = key,
-                targetAt = { currentTarget },
-                bounds = coordinates.boundsInRoot(),
-                onRest = currentOnRest?.let { rest -> { rest() } },
+                id = registrationId,
+                targetAt = { target },
+                bounds = lastBounds,
+                onRest = onRest?.let { rest -> { rest() } },
             ),
         )
     }
@@ -74,24 +139,69 @@ fun Modifier.dropTargetRow(
     index: Int,
     id: Any,
     targetFor: (Int) -> DropTarget,
-): Modifier = composed {
-    val controller = LocalDragController.current
-    val currentIndex by rememberUpdatedState(index)
-    val currentTargetFor by rememberUpdatedState(targetFor)
-    var bounds by remember { mutableStateOf(Rect.Zero) }
-    DisposableEffect(controller, id) {
-        onDispose { controller.unregister(id) }
+): Modifier = this then DropTargetRowElement(index = index, id = id, targetFor = targetFor)
+
+private data class DropTargetRowElement(
+    val index: Int,
+    val id: Any,
+    val targetFor: (Int) -> DropTarget,
+) : ModifierNodeElement<DropTargetRowNode>() {
+    override fun create() = DropTargetRowNode(index = index, id = id, targetFor = targetFor)
+
+    override fun update(node: DropTargetRowNode) {
+        node.update(index = index, id = id, targetFor = targetFor)
     }
-    onGloballyPositioned { coordinates ->
-        bounds = coordinates.boundsInRoot()
-        controller.register(
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "dropTargetRow"
+        properties["index"] = index
+        properties["id"] = id
+    }
+}
+
+private class DropTargetRowNode(
+    var index: Int,
+    var id: Any,
+    var targetFor: (Int) -> DropTarget,
+) : Modifier.Node(), CompositionLocalConsumerModifierNode {
+    private var controller: DragController? = null
+    private var rectHandle: DelegatableNode.RegistrationHandle? = null
+    private var lastBounds: Rect = Rect.Zero
+
+    override fun onAttach() {
+        controller = currentValueOf(LocalDragController)
+        rectHandle = registerOnLayoutRectChanged(throttleMillis = 0L, debounceMillis = 0L) { bounds ->
+            lastBounds = bounds.toRootRect()
+            publish()
+        }
+    }
+
+    override fun onDetach() {
+        rectHandle?.unregister()
+        rectHandle = null
+        controller?.unregister(id)
+        controller = null
+    }
+
+    fun update(index: Int, id: Any, targetFor: (Int) -> DropTarget) {
+        val prevId = this.id
+        this.index = index
+        this.id = id
+        this.targetFor = targetFor
+        if (id != prevId) controller?.unregister(prevId)
+        if (isAttached && !lastBounds.isEmpty) publish()
+    }
+
+    private fun publish() {
+        val activeController = controller ?: return
+        activeController.register(
             TargetRegistration(
                 id = id,
                 targetAt = { pointer ->
-                    val after = pointer.y > bounds.center.y
-                    currentTargetFor(if (after) currentIndex + 1 else currentIndex)
+                    val after = pointer.y > lastBounds.center.y
+                    targetFor(if (after) index + 1 else index)
                 },
-                bounds = bounds,
+                bounds = lastBounds,
                 onRest = null,
             ),
         )
@@ -131,7 +241,7 @@ fun Modifier.dragAutoScroll(state: ScrollableState): Modifier = composed {
             if (speed != 0f) state.scrollBy(speed * maxPxPerSecond * seconds)
         }
     }
-    onGloballyPositioned { bounds = it.boundsInRoot() }
+    onLayoutRectChanged { rect -> bounds = rect.toRootRect() }
 }
 
 /** How an item was activated, for the cases where the answer changes what happens. */
@@ -174,7 +284,10 @@ fun Modifier.pickUpSource(
     state.bind(controller, { currentPayload() }, { currentOrigin })
 
     return this
-        .onGloballyPositioned { state.topLeftInRoot = it.positionInRoot() }
+        .onLayoutRectChanged { bounds ->
+            val topLeft = bounds.positionInRoot
+            state.topLeftInRoot = Offset(topLeft.x.toFloat(), topLeft.y.toFloat())
+        }
         .pointerInput(enabled, immediate, pinnable) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)

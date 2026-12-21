@@ -2,9 +2,13 @@ package app.ipfsmedia.player.shell
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fitInside
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.layout.WindowInsetsRulers
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -83,9 +87,11 @@ fun AppRoot(installers: Set<EntryProviderInstaller>, signals: WindowSignals) {
                     else -> Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            // Clear of the status and navigation bars, the display cutout, the
-                            // keyboard, and the caption bar a desktop window has.
-                            .windowInsetsPadding(WindowInsets.safeDrawing),
+                            // Clear of system bars, display cutout, and desktop caption bar,
+                            // while fitting the IME through WindowInsetsRulers to avoid double
+                            // padding and frame jank when the software keyboard animates.
+                            .windowInsetsPadding(WindowInsets.safeDrawing.exclude(WindowInsets.ime))
+                            .fitInside(WindowInsetsRulers.Ime.current),
                     ) {
                         when (gate) {
                             Gate.Loading -> BusyIndicator(modifier = Modifier.align(Alignment.Center), label = "Starting")

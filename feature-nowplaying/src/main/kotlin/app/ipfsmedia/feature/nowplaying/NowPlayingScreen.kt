@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -21,19 +22,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.ipfsmedia.core.design.AlwaysDark
@@ -61,7 +67,9 @@ import app.ipfsmedia.core.design.StageInfo
 import app.ipfsmedia.core.design.VIDEO_ASPECT
 import app.ipfsmedia.core.design.VolumeControl
 import app.ipfsmedia.core.design.appColors
+import app.ipfsmedia.core.design.isTabletopPosture
 import app.ipfsmedia.core.design.pageGutter
+import kotlin.math.roundToInt
 import app.ipfsmedia.core.library.Destination
 import app.ipfsmedia.core.library.DragPayload
 import app.ipfsmedia.core.library.EntryKind
@@ -152,6 +160,25 @@ private fun Stage(
 ) {
     val gutter = pageGutter
     val compact = LocalWidthClass.current.isCompact
+    val isTabletop = isTabletopPosture()
+    val hingeBounds = currentWindowAdaptiveInfoV2().windowPosture.hingeList
+        .firstOrNull { it.isFlat || it.isSeparating }
+        ?.bounds
+
+    if (isTabletop && hingeBounds != null && hingeBounds.height > 0 && hingeBounds.width > 0) {
+        TabletopStage(
+            state = state,
+            entry = entry,
+            isFavourite = isFavourite,
+            connection = connection,
+            viewModel = viewModel,
+            hingeTopPx = hingeBounds.top.toFloat(),
+            hingeBottomPx = hingeBounds.bottom.toFloat(),
+            compact = compact,
+        )
+        return
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // The picture takes what the window can spare: never more than half its height, so the
         // transport is on screen without scrolling at the minimum window size.
@@ -205,6 +232,126 @@ private fun Stage(
                 Extras(state = state, entry = entry, isFavourite = isFavourite, connection = connection, compact = compact)
             }
 
+            UpNext(rows = state.upNext, firstIndex = state.playOrder.drop(1), connection = connection)
+        }
+    }
+}
+
+/**
+ * Tabletop posture layout for hinged foldables: the video or cover art sits upright above the
+ * horizontal hinge, and titles, transport, extras, and up-next rest flat below the hinge.
+ */
+@Composable
+private fun TabletopStage(
+    state: PlayerUiState,
+    entry: PlayableEntry,
+    isFavourite: Boolean,
+    connection: PlayerConnection,
+    viewModel: NowPlayingViewModel,
+    hingeTopPx: Float,
+    hingeBottomPx: Float,
+    compact: Boolean,
+) {
+    val gutter = pageGutter
+    var localWindowTop by remember { mutableStateOf(0f) }
+    val localHingeTop = (hingeTopPx - localWindowTop).coerceAtLeast(0f)
+    val localHingeBottom = (hingeBottomPx - localWindowTop).coerceAtLeast(localHingeTop)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onLayoutRectChanged { bounds ->
+                localWindowTop = bounds.positionInWindow.y.toFloat()
+            },
+    ) {
+        // Upper pane: upright viewing surface bounded strictly above the hinge.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val maxTopHeight = localHingeTop.roundToInt().coerceIn(0, constraints.maxHeight)
+                    val placeable = measurable.measure(
+                        constraints.copy(minHeight = 0, maxHeight = maxTopHeight),
+                    )
+                    layout(constraints.maxWidth, maxTopHeight) {
+                        placeable.placeRelative(
+                            x = (constraints.maxWidth - placeable.width) / 2,
+                            y = (maxTopHeight - placeable.height) / 2,
+                        )
+                    }
+                }
+                .padding(horizontal = gutter, vertical = Space.x4),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (state.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = Sizes.readingWidth)
+                        .heightIn(max = Sizes.nowPlayingArt)
+                        .aspectRatio(
+                            state.videoAspectRatio?.coerceIn(MIN_VIDEO_ASPECT, MAX_VIDEO_ASPECT) ?: VIDEO_ASPECT,
+                            matchHeightConstraintsFirst = true,
+                        )
+                        .clip(Radius.xl),
+                ) {
+                    VideoPlayerBox(
+                        fullscreen = false,
+                        onToggleFullscreen = LocalRequestFullscreen.current,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                Artwork(
+                    recordKey = entry.recordKey,
+                    title = entry.albumTitle,
+                    modifier = Modifier
+                        .heightIn(max = Sizes.nowPlayingArt)
+                        .aspectRatio(1f, matchHeightConstraintsFirst = true),
+                    shape = Radius.xl,
+                )
+            }
+        }
+
+        // Lower pane: interactive controls placed strictly below the hinge.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    val topOffset = localHingeBottom.roundToInt().coerceIn(0, constraints.maxHeight)
+                    val bottomHeight = (constraints.maxHeight - topOffset).coerceAtLeast(0)
+                    val placeable = measurable.measure(
+                        Constraints(
+                            minWidth = constraints.minWidth,
+                            maxWidth = constraints.maxWidth,
+                            minHeight = bottomHeight,
+                            maxHeight = bottomHeight,
+                        ),
+                    )
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.placeRelative(x = 0, y = topOffset)
+                    }
+                }
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = gutter, vertical = Space.x4),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.x3),
+        ) {
+            Titles(state = state, entry = entry)
+            Column(
+                modifier = Modifier.widthIn(max = Sizes.readingWidth),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.x2),
+            ) {
+                val position by viewModel.positionMs.collectAsStateWithLifecycle()
+                SeekBar(
+                    positionMs = { position },
+                    durationMs = state.durationMs,
+                    onSeek = connection::seekTo,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Transport(state = state, connection = connection, compact = compact)
+                Extras(state = state, entry = entry, isFavourite = isFavourite, connection = connection, compact = compact)
+            }
             UpNext(rows = state.upNext, firstIndex = state.playOrder.drop(1), connection = connection)
         }
     }

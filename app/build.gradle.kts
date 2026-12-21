@@ -22,8 +22,8 @@ android {
 
     defaultConfig {
         applicationId = "app.ipfsmedia.player"
-        // Googlebooks run Android 17 (API 37). minSdk stays at 29 so the app still installs on
-        // other Android devices, with plain fallbacks there (docs/PLAN.md §8).
+        // Googlebooks and all target devices run Android 17 (API 37).
+        minSdk = 37
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
@@ -65,10 +65,12 @@ tasks.withType<KotlinCompile>().configureEach {
         optIn.addAll(
             "androidx.compose.material3.ExperimentalMaterial3Api",
             "androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
+            "androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi",
             "androidx.compose.foundation.ExperimentalFoundationApi",
             "androidx.compose.foundation.layout.ExperimentalLayoutApi",
             "androidx.compose.animation.ExperimentalSharedTransitionApi",
             "androidx.compose.ui.ExperimentalComposeUiApi",
+            "androidx.compose.ui.ExperimentalMediaQueryApi",
         )
     }
 }
@@ -128,8 +130,11 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material3.adaptive)
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
+    implementation(libs.androidx.navigationevent.compose)
+    implementation(libs.androidx.adaptive.navigation3)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel)

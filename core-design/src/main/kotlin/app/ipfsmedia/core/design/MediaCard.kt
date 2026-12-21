@@ -24,10 +24,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -275,12 +275,13 @@ private fun CardFrame(
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "cardElevation",
     )
+    val carrying = LocalDragController.current.isCarrying
     Surface(
         shape = Radius.xl,
         color = colors.elevated,
         contentColor = colors.textPrimary,
         shadowElevation = elevation,
-        modifier = modifier.cursor(Cursor.Grab),
+        modifier = modifier.cursor(if (carrying) Cursor.Grabbing else Cursor.Grab),
     ) {
         Column(modifier = Modifier.padding(Space.x2)) { content() }
     }
@@ -351,7 +352,9 @@ private fun CardPlayButton(
         shadowElevation = Elevation.cardPressed,
         modifier = modifier
             .size(Sizes.playButton)
-            .alpha(alpha)
+            // Defer animated alpha read to the Draw phase to skip Composition and Layout.
+            .graphicsLayer { this.alpha = alpha }
+            .cursor(Cursor.Hand)
             .semantics { contentDescription = label },
     ) {
         Box(contentAlignment = Alignment.Center) {

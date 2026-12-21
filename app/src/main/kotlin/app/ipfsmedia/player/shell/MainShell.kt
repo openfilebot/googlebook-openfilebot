@@ -8,7 +8,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.draw.clipToBounds
 import android.Manifest
 import android.content.pm.PackageManager
-import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -21,7 +20,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -33,6 +31,10 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
+import androidx.compose.material3.adaptive.navigation.BackNavigationBehavior
+import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -57,6 +59,10 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
+import androidx.window.core.layout.WindowSizeClass
 import app.ipfsmedia.core.design.ArtTransitions
 import app.ipfsmedia.core.design.DragController
 import app.ipfsmedia.core.design.DragHost
@@ -199,8 +205,32 @@ fun MainShell(shell: ShellViewModel, installers: Set<EntryProviderInstaller>, si
         onDispose { signals.onShortcut = null }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val width = WidthClass.of(maxWidth)
+    // One unified NavigationEvent handler for temporary shell overlays/states (innermost first),
+    // leaving ordinary destination back navigation to NavDisplay's built-in handler.
+    val shellBackState = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    val hasShellBackTarget = drag.isActive || (fullscreen && playerState.isVideo) || menuOpen || queueOpen
+    NavigationBackHandler(
+        state = shellBackState,
+        isBackEnabled = hasShellBackTarget,
+        onBackCompleted = {
+            when {
+                drag.isActive -> drag.cancel()
+                fullscreen && playerState.isVideo -> fullscreen = false
+                menuOpen -> menuOpen = false
+                queueOpen -> queueOpen = false
+            }
+        },
+    )
+
+    val adaptiveInfo = currentWindowAdaptiveInfoV2()
+    val sizeClass = adaptiveInfo.windowSizeClass
+    val width = when {
+        sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_LARGE_LOWER_BOUND) -> WidthClass.Large
+        sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND) -> WidthClass.Expanded
+        sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) -> WidthClass.Medium
+        else -> WidthClass.Compact
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
         val rail = width == WidthClass.Medium
         val animatedSidebar by animateDpAsState(
             targetValue = when {
@@ -257,7 +287,11 @@ fun MainShell(shell: ShellViewModel, installers: Set<EntryProviderInstaller>, si
                             }
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            ContentArea(navigation = navigation, installers = installers)
+                            ContentArea(
+                                navigation = navigation,
+                                installers = installers,
+                                allowSplitPanes = width == WidthClass.Large && !queueOpen,
+                            )
                         }
                         // Docked beside the content at 1200dp and over; it slides in and out.
                         AnimatedVisibility(
@@ -351,10 +385,27 @@ fun MainShell(shell: ShellViewModel, installers: Set<EntryProviderInstaller>, si
 
 /** The content area: the history of the selected section, each screen supplied by its module. */
 @Composable
-private fun ContentArea(navigation: NavigationState, installers: Set<EntryProviderInstaller>) {
+private fun ContentArea(
+    navigation: NavigationState,
+    installers: Set<EntryProviderInstaller>,
+    allowSplitPanes: Boolean,
+) {
     val provider = remember(installers) {
         entryProvider<NavKey> { installers.forEach { install -> install() } }
     }
+    val adaptiveInfo = currentWindowAdaptiveInfoV2()
+    val directive = remember(adaptiveInfo, allowSplitPanes) {
+        val base = calculatePaneScaffoldDirective(adaptiveInfo)
+        base.copy(
+            maxHorizontalPartitions = if (allowSplitPanes) base.maxHorizontalPartitions.coerceAtMost(2) else 1,
+            horizontalPartitionSpacerSize = Space.none,
+            verticalPartitionSpacerSize = Space.none,
+        )
+    }
+    val listDetailStrategy = rememberListDetailSceneStrategy<NavKey>(
+        backNavigationBehavior = BackNavigationBehavior.PopUntilCurrentDestinationChange,
+        directive = directive,
+    )
     // Each page is told which transition it is part of, so a card's picture can travel to the
     // hero of the page it opens (core-design's Transitions.kt).
     val pageDecorators = remember {
@@ -373,6 +424,7 @@ private fun ContentArea(navigation: NavigationState, installers: Set<EntryProvid
         CompositionLocalProvider(LocalArtTransitions provides transitions) {
             NavDisplay(
                 entries = navigation.decoratedEntries(pageDecorators = pageDecorators, entryProvider = provider),
+                sceneStrategies = listOf(listDetailStrategy),
                 sharedTransitionScope = this,
                 onBack = { navigation.back() },
                 modifier = Modifier.fillMaxSize(),
@@ -428,7 +480,6 @@ private fun Overlay(
  */
 @Composable
 private fun NotificationPermission(wantsPlayback: Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val context = LocalContext.current
     var asked by rememberSaveable { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}

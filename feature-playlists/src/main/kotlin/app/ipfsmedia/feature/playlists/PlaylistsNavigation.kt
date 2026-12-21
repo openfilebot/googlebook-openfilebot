@@ -1,5 +1,6 @@
 package app.ipfsmedia.feature.playlists
 
+import app.ipfsmedia.core.navigation.AdaptiveScenes
 import app.ipfsmedia.core.navigation.EntryProviderInstaller
 import app.ipfsmedia.core.navigation.PlaylistRoute
 import app.ipfsmedia.core.navigation.PlaylistsRoute
@@ -16,7 +17,11 @@ object PlaylistsNavigation {
     @IntoSet
     @Provides
     fun providePlaylistEntries(): EntryProviderInstaller = {
-        entry<PlaylistsRoute> { PlaylistsScreen() }
-        entry<PlaylistRoute> { key -> PlaylistScreen(playlistId = key.playlistId) }
+        entry<PlaylistsRoute>(metadata = AdaptiveScenes.listPane(sceneKey = "playlists")) {
+            PlaylistsScreen()
+        }
+        entry<PlaylistRoute>(metadata = AdaptiveScenes.detailPane(sceneKey = "playlists")) { key ->
+            PlaylistScreen(playlistId = key.playlistId)
+        }
     }
 }
