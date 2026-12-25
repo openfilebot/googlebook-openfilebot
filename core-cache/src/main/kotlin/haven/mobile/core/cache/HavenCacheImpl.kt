@@ -206,7 +206,12 @@ class HavenCacheImpl @Inject constructor(
                     return@withContext null
                 }
                 runCatching {
-                    val manifest = cloud.filecoin.foc.cache.CarV1.parse(foc.get(manifestRef))
+                    // The piece is a single-block CAR wrapping the manifest
+                    // CAR: unwrap first, or manifest.root is the wrapper's
+                    // raw root, not the FBL root.
+                    val manifest = cloud.filecoin.foc.cache.CarV1.parse(
+                        cloud.filecoin.foc.cache.CarV1.unwrapPayload(foc.get(manifestRef)),
+                    )
                     FblPieceSource(foc.openFbl(manifest.root, manifestRef))
                 }.getOrElse { error ->
                     if (error is cloud.filecoin.foc.cache.FblException ||
