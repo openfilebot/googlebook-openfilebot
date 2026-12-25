@@ -189,24 +189,36 @@ class HavenCacheImpl @Inject constructor(
             SeekablePieceSource(requireFocCache().openSeekable(ref))
         }
 
-    override suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? =
+    override suspend fun openFblPiece(manifestRef: PieceRef): PieceByteSource? =
         withContext(Dispatchers.IO) {
-            // Cheap pre-filter only: the manifest's index block is the proof,
-            // and foc's openFbl raises when it is absent (not an FBL manifest),
-            // which maps to null here so the caller keeps its legacy path.
-            if (!cloud.filecoin.foc.cache.FblCids.isFblRootCandidate(rootCid)) {
-                return@withContext null
-            }
-            runCatching {
-                FblPieceSource(requireFocCache().openFbl(rootCid, manifestRef))
-            }.getOrElse { error ->
-                if (error is cloud.filecoin.foc.cache.FblException ||
-                    error is cloud.filecoin.foc.cache.CarException
-                ) {
-                    null
-                } else {
-                    throw error
+            // The FBL root CID cannot come from the Arkiv entity: gated
+            // records carry only `piece` (the manifest piece), never `fcid`.
+            // It is the manifest CAR's own root header, so read it there.
+            // Only small pieces are probed — fetching the whole piece to
+            // learn it is not a manifest must never happen for a large
+            // legacy file piece. openFbl raising (no index block) maps to
+            // null so the caller keeps its legacy path.
+            val foc = requireFocCache()
+            val seekable = foc.openSeekable(manifestRef)
+            try {
+                val total = runCatching { seekable.awaitTotalBytes() }.getOrNull()
+                if (total == null || total !in 1..FBL_MANIFEST_PROBE_MAX_BYTES) {
+                    return@withContext null
                 }
+                runCatching {
+                    val manifest = cloud.filecoin.foc.cache.CarV1.parse(foc.get(manifestRef))
+                    FblPieceSource(foc.openFbl(manifest.root, manifestRef))
+                }.getOrElse { error ->
+                    if (error is cloud.filecoin.foc.cache.FblException ||
+                        error is cloud.filecoin.foc.cache.CarException
+                    ) {
+                        null
+                    } else {
+                        throw error
+                    }
+                }
+            } finally {
+                seekable.close()
             }
         }
 
@@ -304,6 +316,9 @@ class HavenCacheImpl @Inject constructor(
 }
 
 private const val FALLBACK_QUOTA_BYTES = 2L * 1024 * 1024 * 1024
+
+/** Padded-piece ceiling for the FBL manifest probe in [HavenCacheImpl.openFblPiece]. */
+private const val FBL_MANIFEST_PROBE_MAX_BYTES = 16L * 1024 * 1024
 
 /** Keep [HavenError]s as themselves; wrap anything else so callers only handle one taxonomy. */
 private fun <T> Result<T>.recoverToHavenError(fallbackMessage: String): Result<T> =

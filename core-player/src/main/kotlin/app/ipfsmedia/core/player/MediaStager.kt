@@ -371,10 +371,12 @@ class MediaStager @Inject constructor(
      * and the manifest index block decides; a non-manifest piece is null.
      */
     private suspend fun openFblSource(ctx: StageContext): haven.mobile.core.cache.PieceByteSource? {
-        val rootCid = ctx.media.filecoinCid ?: return null
+        // Gated records carry only the manifest `piece` locator — no `fcid`
+        // root — so the root CID is read from the manifest CAR header inside
+        // openFblPiece, never from the entity.
         if (ctx.piece.unixFsRoot != null) return null // clear record: root-derived ref, no manifest locator
         if (!ctx.piece.pieceCid.startsWith("bafkzcib")) return null
-        return runCatching { havenCache.openFblPiece(rootCid, ctx.piece) }.getOrNull()
+        return runCatching { havenCache.openFblPiece(ctx.piece) }.getOrNull()
     }
 
     /** The FBL stored blob as a sequential flow, for the staged materialize path. */

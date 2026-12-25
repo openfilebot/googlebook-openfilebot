@@ -202,7 +202,7 @@ class MediaStagerWorkflowTest {
             // The manifest piece answers the key-stage availability probe; it is
             // never fetched as a whole piece.
             remotePieces = mapOf(manifestPiece to byteArrayOf(1)),
-            fblBlobs = mapOf(rootCid to rawBytes),
+            fblBlobs = mapOf(manifestPiece to rawBytes),
         )
         val fblLibrary = mockk<LibraryRepository>(relaxed = true) {
             every { state } returns MutableStateFlow(catalogue(fblItem, member = true))
@@ -271,8 +271,8 @@ class MediaStagerWorkflowTest {
         var availabilityProbes = 0
         var failNextFetch: Throwable? = null
 
-        override suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? {
-            val blob = fblBlobs[rootCid] ?: return null
+        override suspend fun openFblPiece(manifestRef: PieceRef): PieceByteSource? {
+            val blob = fblBlobs[manifestRef.pieceCid] ?: return null
             return object : PieceByteSource {
                 override val totalBytes: Long = blob.size.toLong()
                 override fun readAt(offset: Long, length: Int): ByteArray {

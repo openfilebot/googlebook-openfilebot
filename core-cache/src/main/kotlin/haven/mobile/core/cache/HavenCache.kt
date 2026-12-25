@@ -73,7 +73,7 @@ interface HavenCache {
      * so callers keep their legacy single-piece path. Defaults to null so fakes
      * and tests need not implement it.
      */
-    suspend fun openFblPiece(rootCid: String, manifestRef: PieceRef): PieceByteSource? = null
+    suspend fun openFblPiece(manifestRef: PieceRef): PieceByteSource? = null
     suspend fun remove(pieceCid: String)
     suspend fun space(): CacheSpace
     suspend fun clearFor(walletAddress: String)
