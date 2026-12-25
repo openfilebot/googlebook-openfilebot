@@ -3,6 +3,7 @@ package haven.mobile.core.cache
 import cloud.filecoin.foc.cache.FocChain
 import cloud.filecoin.foc.cache.PieceRef
 import cloud.filecoin.foc.cache.PieceTransform
+import haven.mobile.core.domain.ContentCacheStatus
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
@@ -19,9 +20,9 @@ interface HavenCache {
 
     /**
      * Live variant of [stream]: emits the piece's contiguous prefix while foc's fanout
-     * transfer is still running (foc-cache 0.7.0). Bytes are not yet whole-piece verified;
-     * the flow fails if the transfer/verification fails. Defaults to [stream] so fakes
-     * and tests need not implement it.
+     * transfer is still running (foc-cache 0.7.0), or streams verified FBL leaf payloads
+     * concatenated in order when [ref] is an FBL manifest piece (foc-cache 0.11.0).
+     * Defaults to [stream] so fakes and tests need not implement it.
      */
     fun streamLive(ref: PieceRef): Flow<ByteArray> = stream(ref)
 
@@ -40,7 +41,30 @@ interface HavenCache {
      * `false` must never be followed by a Haven-AOL canister call for the piece.
      */
     suspend fun isAvailable(ref: PieceRef): Boolean
+
+    /**
+     * True iff the full content for [pieceCid] resides locally (for an FBL manifest piece,
+     * requires the manifest AND every indexed leaf piece to be cached on disk).
+     */
     suspend fun exists(pieceCid: String): Boolean
+
+    /**
+     * Multi-piece-aware local cache status for [pieceCid]:
+     *  - [ContentCacheStatus.UNCACHED] when absent, or when [pieceCid] is an FBL manifest
+     *    whose leaf pieces have not been cached yet (`MANIFEST_ONLY`);
+     *  - [ContentCacheStatus.PARTIAL] when some, but not all, FBL leaf pieces reside locally;
+     *  - [ContentCacheStatus.CACHED] when a single-piece item or every leaf of an FBL item
+     *    resides locally.
+     */
+    suspend fun cacheStatus(pieceCid: String): ContentCacheStatus =
+        if (exists(pieceCid)) ContentCacheStatus.CACHED else ContentCacheStatus.UNCACHED
+
+    /**
+     * Declared stored-byte total from a locally cached FBL manifest, or `null` when [ref]
+     * is not cached or is not an FBL manifest. UI progress hint only.
+     */
+    suspend fun declaredContentBytes(ref: PieceRef): Long? = null
+
     suspend fun fetch(ref: PieceRef): Result<Unit>
 
     /**

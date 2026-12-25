@@ -18,6 +18,7 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        mavenLocal()
         google()
         mavenCentral()
         // Reown (WalletConnect) pulls a few transitive artifacts from JitPack.

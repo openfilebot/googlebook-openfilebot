@@ -3,6 +3,7 @@ package haven.mobile.core.cache
 import android.content.Context
 import cloud.filecoin.foc.cache.AutoQuota
 import cloud.filecoin.foc.cache.Config
+import cloud.filecoin.foc.cache.FblResidency
 import cloud.filecoin.foc.cache.FocChain
 import cloud.filecoin.foc.cache.PieceTransform
 import cloud.filecoin.foc.cache.PieceVerificationMode
@@ -11,6 +12,7 @@ import cloud.filecoin.foc.cache.FocCache
 import cloud.filecoin.foc.cache.PieceRef
 import cloud.filecoin.foc.cache.SpaceInfo
 import dagger.hilt.android.qualifiers.ApplicationContext
+import haven.mobile.core.domain.ContentCacheStatus
 import haven.mobile.core.domain.error.HavenError
 import haven.mobile.core.wallet.WalletSession
 import kotlinx.coroutines.Dispatchers
@@ -143,11 +145,37 @@ class HavenCacheImpl @Inject constructor(
     }
 
     override fun stream(ref: PieceRef): Flow<ByteArray> = flow {
-        requireFocCache().stream(ref).collect { chunk -> emit(chunk) }
+        val foc = requireFocCache()
+        val probeSession = runCatching {
+            foc.openFblSessionOrNull(
+                manifestRef = ref,
+                maxManifestBytes = FBL_MANIFEST_PROBE_MAX_BYTES,
+                prefetchInBackground = false,
+            )
+        }.getOrNull()
+        if (probeSession != null) {
+            probeSession.close()
+            foc.streamFbl(ref).collect { chunk -> emit(chunk) }
+        } else {
+            foc.stream(ref).collect { chunk -> emit(chunk) }
+        }
     }.flowOn(Dispatchers.IO)
 
     override fun streamLive(ref: PieceRef): Flow<ByteArray> = flow {
-        requireFocCache().streamLive(ref).collect { chunk -> emit(chunk) }
+        val foc = requireFocCache()
+        val probeSession = runCatching {
+            foc.openFblSessionOrNull(
+                manifestRef = ref,
+                maxManifestBytes = FBL_MANIFEST_PROBE_MAX_BYTES,
+                prefetchInBackground = false,
+            )
+        }.getOrNull()
+        if (probeSession != null) {
+            probeSession.close()
+            foc.streamFbl(ref).collect { chunk -> emit(chunk) }
+        } else {
+            foc.streamLive(ref).collect { chunk -> emit(chunk) }
+        }
     }.flowOn(Dispatchers.IO)
 
     override suspend fun file(ref: PieceRef, transform: PieceTransform?): Result<File> =
@@ -164,12 +192,28 @@ class HavenCacheImpl @Inject constructor(
     }
 
     override suspend fun exists(pieceCid: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching { requireFocCache().exists(pieceCid) }.getOrDefault(false)
+        runCatching { requireFocCache().hasCompleteContent(pieceCid) }.getOrDefault(false)
+    }
+
+    override suspend fun cacheStatus(pieceCid: String): ContentCacheStatus = withContext(Dispatchers.IO) {
+        runCatching {
+            val foc = requireFocCache()
+            if (!foc.exists(pieceCid)) return@runCatching ContentCacheStatus.UNCACHED
+            when (foc.fblResidency(pieceCid)) {
+                null, FblResidency.COMPLETE -> ContentCacheStatus.CACHED
+                FblResidency.PARTIAL -> ContentCacheStatus.PARTIAL
+                FblResidency.MANIFEST_ONLY -> ContentCacheStatus.UNCACHED
+            }
+        }.getOrDefault(ContentCacheStatus.UNCACHED)
+    }
+
+    override suspend fun declaredContentBytes(ref: PieceRef): Long? = withContext(Dispatchers.IO) {
+        runCatching { requireFocCache().declaredFblSize(ref.pieceCid) }.getOrNull()
     }
 
     override suspend fun openStreamed(ref: PieceRef): StreamedPieceHandle? =
         withContext(Dispatchers.IO) {
-            if (runCatching { requireFocCache().exists(ref.pieceCid) }.getOrDefault(false)) {
+            if (runCatching { requireFocCache().hasCompleteContent(ref.pieceCid) }.getOrDefault(false)) {
                 return@withContext null
             }
             val wallet = walletSession.address.value?.lowercase() ?: return@withContext null
@@ -183,7 +227,7 @@ class HavenCacheImpl @Inject constructor(
 
     override suspend fun openSeekablePiece(ref: PieceRef): PieceByteSource? =
         withContext(Dispatchers.IO) {
-            if (runCatching { requireFocCache().exists(ref.pieceCid) }.getOrDefault(false)) {
+            if (runCatching { requireFocCache().hasCompleteContent(ref.pieceCid) }.getOrDefault(false)) {
                 return@withContext null
             }
             SeekablePieceSource(requireFocCache().openSeekable(ref))
@@ -191,40 +235,18 @@ class HavenCacheImpl @Inject constructor(
 
     override suspend fun openFblPiece(manifestRef: PieceRef): PieceByteSource? =
         withContext(Dispatchers.IO) {
-            // The FBL root CID cannot come from the Arkiv entity: gated
-            // records carry only `piece` (the manifest piece), never `fcid`.
-            // It is the manifest CAR's own root header, so read it there.
-            // Only small pieces are probed — fetching the whole piece to
-            // learn it is not a manifest must never happen for a large
-            // legacy file piece. openFbl raising (no index block) maps to
-            // null so the caller keeps its legacy path.
-            val foc = requireFocCache()
-            val seekable = foc.openSeekable(manifestRef)
-            try {
-                val total = runCatching { seekable.awaitTotalBytes() }.getOrNull()
-                if (total == null || total !in 1..FBL_MANIFEST_PROBE_MAX_BYTES) {
-                    return@withContext null
-                }
-                runCatching {
-                    // The piece is a single-block CAR wrapping the manifest
-                    // CAR: unwrap first, or manifest.root is the wrapper's
-                    // raw root, not the FBL root.
-                    val manifest = cloud.filecoin.foc.cache.CarV1.parse(
-                        cloud.filecoin.foc.cache.CarV1.unwrapPayload(foc.get(manifestRef)),
-                    )
-                    FblPieceSource(foc.openFbl(manifest.root, manifestRef))
-                }.getOrElse { error ->
-                    if (error is cloud.filecoin.foc.cache.FblException ||
-                        error is cloud.filecoin.foc.cache.CarException
-                    ) {
-                        null
-                    } else {
-                        throw error
-                    }
-                }
-            } finally {
-                seekable.close()
-            }
+            // Gated records carry only `piece` (the manifest piece), never `fcid`;
+            // openFblSessionOrNull peeks only the first 4 KiB to reject non-manifest
+            // pieces <= 16 MiB without downloading them whole, reads the FBL root CID
+            // from the unwrapped manifest CAR header, pins the manifest + leaves in
+            // LocalStore, caches up to 2 unwrapped leaves, and prefetches remaining
+            // leaves in the background so Play #2 works locally/offline.
+            val session = requireFocCache().openFblSessionOrNull(
+                manifestRef = manifestRef,
+                maxManifestBytes = FBL_MANIFEST_PROBE_MAX_BYTES,
+                prefetchInBackground = true,
+            ) ?: return@withContext null
+            FblPieceSource(session)
         }
 
     override suspend fun fetch(ref: PieceRef): Result<Unit> = withContext(Dispatchers.IO) {

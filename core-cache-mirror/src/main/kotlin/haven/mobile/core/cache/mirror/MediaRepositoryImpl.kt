@@ -459,18 +459,8 @@ class MediaRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun resolveCacheStatus(item: MediaItem): ContentCacheStatus {
-        val pieceCid = item.pieceRef?.pieceCid ?: return ContentCacheStatus.UNCACHED
-        return try {
-            if (havenCache.exists(pieceCid) || unlockedStore.exists(pieceCid)) {
-                ContentCacheStatus.CACHED
-            } else {
-                ContentCacheStatus.UNCACHED
-            }
-        } catch (_: Exception) {
-            ContentCacheStatus.UNCACHED
-        }
-    }
+    private suspend fun resolveCacheStatus(item: MediaItem): ContentCacheStatus =
+        resolveItemCacheStatus(item.pieceRef?.pieceCid, havenCache, unlockedStore)
 
     private fun MediaItem.toMirrorEntity(walletAddress: String): MediaMirrorEntity {
         return MediaMirrorEntity(
@@ -673,6 +663,29 @@ class MediaRepositoryImpl @Inject constructor(
  * renders a lie. The first cause is the one the screen shows ("couldn't reach …"); the rest
  * are in logcat. Pure so the rule pins without Room or a wallet.
  */
+/**
+ * Resolves an item's live residency: durable decrypted copy in [unlockedStore] first,
+ * else [havenCache]'s multi-piece-aware [HavenCache.cacheStatus] (so an FBL manifest with
+ * 0 leaves loaded stays [ContentCacheStatus.UNCACHED], partial leaves report
+ * [ContentCacheStatus.PARTIAL], and only a complete leaf set reports [ContentCacheStatus.CACHED]).
+ */
+internal suspend fun resolveItemCacheStatus(
+    pieceCid: String?,
+    havenCache: HavenCache,
+    unlockedStore: UnlockedStore,
+): ContentCacheStatus {
+    if (pieceCid == null) return ContentCacheStatus.UNCACHED
+    return try {
+        if (unlockedStore.exists(pieceCid)) {
+            ContentCacheStatus.CACHED
+        } else {
+            havenCache.cacheStatus(pieceCid)
+        }
+    } catch (_: Exception) {
+        ContentCacheStatus.UNCACHED
+    }
+}
+
 /**
  * Mirror rows to prune after a clean refresh: mirrored but no longer in the
  * accessible set (token sold, gate expired). Pure so the rule pins without Room.

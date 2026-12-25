@@ -4,11 +4,13 @@ import cloud.filecoin.foc.cache.FblReader
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.security.MessageDigest
 
-/** [FblPieceSource] adapts foc's FBL reader to the player's byte-source contract. */
+/** [FblPieceSource] adapts foc's FBL session/reader to the player's byte-source contract. */
 class FblPieceSourceTest {
 
     private fun sha256(data: ByteArray): ByteArray =
@@ -66,5 +68,36 @@ class FblPieceSourceTest {
         })
         assertThrows(IOException::class.java) { source.readAt(0, 3) }
         assertThrows(IOException::class.java) { source.readAt(-1, 1) }
+        assertThrows(IOException::class.java) { source.readAt(0, -1) }
+    }
+
+    @Test
+    fun interruptedLeafFetchPropagatesInterruptedIOExceptionAndRestoresInterruptFlag() {
+        val leafA = "aaaa".toByteArray()
+        val cidA = rawCid(leafA)
+        val rootBlock = byteArrayOf(0x81.toByte(), 0x82.toByte(), 0x04, 0xD8.toByte(), 0x2A, 0x58, 0x25, 0) + cidA
+        val rootCid = byteArrayOf(1, 0x71, 0x12, 32) + sha256(rootBlock)
+
+        val reader = FblReader(rootCid) { cid ->
+            if (cid.contentEquals(rootCid)) rootBlock
+            else throw InterruptedException("exoplayer seek cancellation")
+        }
+        val source = FblPieceSource(reader)
+        try {
+            assertThrows(InterruptedIOException::class.java) { source.readAt(0, 4) }
+            assertTrue(Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+        }
+    }
+
+    @Test
+    fun bareReaderImplementsVerifiedCompletionSource() {
+        val data = "ready".toByteArray()
+        val source = FblPieceSource(FblReader(rawCid(data)) { data })
+        assertTrue(source.isComplete)
+        var fired = 0
+        source.onVerifiedComplete { fired++ }.close()
+        assertEquals(1, fired)
     }
 }

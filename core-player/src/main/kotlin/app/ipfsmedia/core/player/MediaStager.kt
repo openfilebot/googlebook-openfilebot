@@ -7,7 +7,9 @@ import app.ipfsmedia.core.library.LibraryRepository
 import app.ipfsmedia.core.library.PlaybackMode
 import app.ipfsmedia.core.library.readId3Chapters
 import cloud.filecoin.foc.cache.PieceRef
+import haven.mobile.core.cache.FblPieceSource
 import haven.mobile.core.cache.HavenCache
+import haven.mobile.core.cache.PieceByteSource
 import haven.mobile.core.cache.PlaintextSpool
 import haven.mobile.core.cache.UnlockedStore
 import haven.mobile.core.cache.mirror.CachedChapter
@@ -142,8 +144,10 @@ class MediaStager @Inject constructor(
         val wallet: String,
         val media: MediaItem,
         val piece: PieceRef,
+        val declaredContentBytes: Long? = null,
     ) {
-        val totalBytes: Long? get() = media.sizeBytes ?: piece.size.takeIf { it > 0 }
+        val totalBytes: Long?
+            get() = media.sizeBytes ?: declaredContentBytes ?: piece.size.takeIf { it > 0 }
     }
 
     /** Guarded by itself. */
@@ -245,7 +249,7 @@ class MediaStager @Inject constructor(
         request: StageRequest,
         contentKey: ByteArray?,
         source: dev.ic.kotlin.crypto.fee.FeeRangeSource,
-        pieceSource: haven.mobile.core.cache.PieceByteSource?,
+        pieceSource: PieceByteSource?,
     ): StreamingPreparation {
         try {
             val session = if (ctx.media.isEncrypted) {
@@ -265,7 +269,7 @@ class MediaStager @Inject constructor(
                     cek = cek,
                     lengthBytes = plaintextLength,
                     pieceSource = pieceSource,
-                    onVerifiedComplete = { onStreamingPieceVerified(ctx, request) },
+                    onVerifiedComplete = { onStreamingPieceVerified(ctx, request, pieceSource) },
                 )
             } else {
                 StreamingSession(
@@ -276,7 +280,7 @@ class MediaStager @Inject constructor(
                     cek = null,
                     lengthBytes = source.sizeLong(),
                     pieceSource = pieceSource,
-                    onVerifiedComplete = { onStreamingPieceVerified(ctx, request) },
+                    onVerifiedComplete = { onStreamingPieceVerified(ctx, request, pieceSource) },
                 )
             }
             val existing = streamingSessions.putIfAbsent(ctx.recordKey, session)
@@ -292,12 +296,24 @@ class MediaStager @Inject constructor(
     }
 
     /**
-     * The seekable transfer verified and installed the whole piece in the background:
-     * refresh residency live, then materialize chapters/artwork from the cached piece.
+     * The seekable transfer (or FBL multi-piece session) verified and installed all pieces
+     * in the background: refresh residency live, then materialize chapters/artwork when
+     * needed. For FBL multi-GB videos in ciphertext-only mode (`storesUnlocked() == false`),
+     * skip writing a full multi-GB plaintext copy to [PlaintextSpool] — Play #2 range-decrypts
+     * directly from the cached FBL leaf pieces via [FeeDataSource].
      */
-    private fun onStreamingPieceVerified(ctx: StageContext, request: StageRequest) {
+    private fun onStreamingPieceVerified(
+        ctx: StageContext,
+        request: StageRequest,
+        pieceSource: PieceByteSource?,
+    ) {
         scope.launch {
             runCatching { mediaRepository.noteResidencyChanged(ctx.media.id) }
+            val isFbl = pieceSource is FblPieceSource
+            if (isFbl && ctx.media.kind == MediaKind.VIDEO && !havenCache.storesUnlocked()) {
+                runCatching { mediaRepository.noteAccessed(ctx.media.id) }
+                return@launch
+            }
             runCatching { stage(request) }
         }
     }
@@ -513,20 +529,36 @@ class MediaStager @Inject constructor(
             // piece to install — their leaves cache inside foc as they are read — so
             // an opened FBL source replaces this stage.
             val fblSource = openFblSource(ctx)
-            val pieceFetchedFromNetwork = if (fblSource != null) {
-                false
-            } else {
-                ensurePieceCachedStage(ctx)
+            try {
+                val effectiveCtx = if (fblSource != null && ctx.declaredContentBytes == null) {
+                    ctx.copy(declaredContentBytes = fblSource.totalBytes)
+                } else {
+                    ctx
+                }
+                val pieceFetchedFromNetwork = if (fblSource != null) {
+                    false
+                } else {
+                    ensurePieceCachedStage(effectiveCtx)
+                }
+
+                // Stage 3: Materialize playable plaintext from the cached piece into either
+                // UnlockedStore ("Keep unlocked content" on) or PlaintextSpool (off).
+                val playableFile = materializePlayableStage(effectiveCtx, contentKey, fblSource)
+
+                // Stage 4: Extract chapters & artwork, update residency, and emit Staged.
+                val finished = indexAndEmitStage(
+                    effectiveCtx,
+                    playableFile,
+                    newlyFetched = pieceFetchedFromNetwork || fblSource != null || havenCache.storesUnlocked(),
+                )
+                if (fblSource != null) {
+                    runCatching { mediaRepository.noteResidencyChanged(effectiveCtx.media.id) }
+                }
+                _states.update { it - key }
+                return finished
+            } finally {
+                runCatching { fblSource?.close() }
             }
-
-            // Stage 3: Materialize playable plaintext from the cached piece into either
-            // UnlockedStore ("Keep unlocked content" on) or PlaintextSpool (off).
-            val playableFile = materializePlayableStage(ctx, contentKey, fblSource)
-
-            // Stage 4: Extract chapters & artwork, update residency, and emit Staged.
-            val finished = indexAndEmitStage(ctx, playableFile, newlyFetched = pieceFetchedFromNetwork || havenCache.storesUnlocked())
-            _states.update { it - key }
-            return finished
         } catch (e: CancellationException) {
             _states.update { states -> if (states[key] is StageState.Working) states - key else states }
             throw e
@@ -557,7 +589,18 @@ class MediaStager @Inject constructor(
         if (request.expectedPieceCid != null && request.expectedPieceCid != piece.pieceCid) {
             throw StagingException(key, StagingException.SONG_CHANGED)
         }
-        return StageContext(recordKey = key, wallet = wallet, media = media, piece = piece)
+        val declaredBytes = if (media.sizeBytes == null) {
+            runCatching { havenCache.declaredContentBytes(piece) }.getOrNull()
+        } else {
+            null
+        }
+        return StageContext(
+            recordKey = key,
+            wallet = wallet,
+            media = media,
+            piece = piece,
+            declaredContentBytes = declaredBytes,
+        )
     }
 
     /** Checks durable [UnlockedStore] (when enabled) and session [PlaintextSpool] for a ready file. */
@@ -659,7 +702,7 @@ class MediaStager @Inject constructor(
     private suspend fun materializePlayableStage(
         ctx: StageContext,
         contentKey: ByteArray?,
-        fblSource: haven.mobile.core.cache.PieceByteSource? = null,
+        fblSource: PieceByteSource? = null,
     ): File {
         val keepUnlocked = havenCache.storesUnlocked()
         val cid = ctx.piece.pieceCid
@@ -673,12 +716,13 @@ class MediaStager @Inject constructor(
 
         var carReceived = 0L
         var carEmitted = 0L
-        // FBL large files have no CAR container to strip: the source already
-        // serves the stored blob in order, leaf by leaf.
-        val payload: Flow<ByteArray> = if (fblSource != null) {
-            fblPayloadFlow(fblSource)
-        } else {
-            havenCache.stream(ctx.piece).stripCarContainer { received, emitted ->
+        // FBL large files backed by FblSession stream directly via HavenCache.streamLive
+        // (foc.streamFbl: 1x coroutine-cancellable pass per leaf with zero runBlocking).
+        // Custom test PieceByteSource fakes keep fblPayloadFlow(fblSource).
+        val payload: Flow<ByteArray> = when {
+            fblSource is FblPieceSource -> havenCache.streamLive(ctx.piece)
+            fblSource != null -> fblPayloadFlow(fblSource)
+            else -> havenCache.stream(ctx.piece).stripCarContainer { received, emitted ->
                 carReceived = received
                 carEmitted = emitted
             }
@@ -702,7 +746,6 @@ class MediaStager @Inject constructor(
         } else {
             plaintextSpool.write(cid, plaintext, onProgress)
         }
-        runCatching { fblSource?.close() }
 
         return writeResult.getOrElse { error ->
             if (contentKey != null) {
