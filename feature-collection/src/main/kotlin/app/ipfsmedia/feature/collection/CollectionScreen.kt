@@ -83,6 +83,8 @@ fun CollectionScreen() {
                 subtitle = when {
                     !library.ready -> "Reading your collection…"
                     showingSongs -> countOf(songs.size, "favourite song")
+                    filter == CollectionFilter.ON_DEVICE -> countOf(shown.size, "complete download")
+                    filter == CollectionFilter.PARTIAL -> countOf(shown.size, "partial download")
                     else -> "${countOf(shown.size, "upload")} you can open, published or favourited"
                 },
                 actions = {
@@ -169,7 +171,11 @@ fun CollectionScreen() {
             shown.isEmpty() -> fullWidth(key = "empty") {
                 EmptyState(
                     icon = AppIcons.Sort,
-                    title = "Nothing under ${filter.label.lowercase()}",
+                    title = when (filter) {
+                        CollectionFilter.ON_DEVICE -> "No complete downloads"
+                        CollectionFilter.PARTIAL -> "No partial downloads"
+                        else -> "Nothing under ${filter.label.lowercase()}"
+                    },
                     body = filter.emptyBody(),
                     actionLabel = "Show everything",
                     onAction = { filterIndex = 0 },
@@ -196,7 +202,8 @@ private fun CollectionFilter.emptyBody(): String = when (this) {
     CollectionFilter.VIDEO -> "There are no videos in your collection."
     CollectionFilter.FAVOURITES -> "Favourite an album or a video from its actions, or carry it onto Collection in the sidebar."
     CollectionFilter.SONGS -> "Favourite a song from its actions."
-    CollectionFilter.ON_DEVICE -> "Nothing has been downloaded. Download an upload from its page to keep it for offline."
+    CollectionFilter.ON_DEVICE -> "Download an album or video from its page to keep it here. Check Partly downloaded for unfinished items."
+    CollectionFilter.PARTIAL -> "Albums and videos with only some of their data on this device appear here."
     CollectionFilter.YOURS -> "This wallet has not published anything that is live."
 }
 

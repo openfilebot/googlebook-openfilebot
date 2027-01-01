@@ -15,6 +15,7 @@ enum class CollectionFilter(val label: String) {
     SONGS("Favourite songs"),
     ON_DEVICE("On this device"),
     YOURS("Your uploads"),
+    PARTIAL("Partly downloaded"),
     ;
 
     fun accepts(item: LibraryItem): Boolean = when (this) {
@@ -24,7 +25,8 @@ enum class CollectionFilter(val label: String) {
         FAVOURITES -> item.isFavourite
         // Songs are not items; the page draws them from the favourites table instead.
         SONGS -> false
-        ON_DEVICE -> item.offline == OfflineState.ON_DEVICE || item.offline == OfflineState.PARTIAL
+        ON_DEVICE -> item.offline == OfflineState.ON_DEVICE
+        PARTIAL -> item.offline == OfflineState.PARTIAL
         YOURS -> item.isOwn
     }
 }

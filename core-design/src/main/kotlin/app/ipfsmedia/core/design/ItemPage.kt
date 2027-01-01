@@ -31,6 +31,8 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
     val payload = remember(item) { item.asPayload() }
     val locked = item.lockedReason()
     val onDevice = item.offline == OfflineState.ON_DEVICE
+    val partial = item.offline == OfflineState.PARTIAL
+    val downloadLabel = if (partial) "Finish download" else "Download"
 
     MainActionButton(
         label = "Play",
@@ -41,10 +43,9 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
             SplitChoice("Play next", AppIcons.PlayNext, { actions.perform(Destination.PlayNext, payload) }, locked),
             SplitChoice("Shuffle all", AppIcons.Shuffle, { actions.perform(Destination.PlayShuffle, payload) }, locked),
             SplitChoice("Share", AppIcons.Share, { actions.perform(Destination.Share, payload) }, locked),
-            SplitChoice("Prepare all (download)", AppIcons.Download, { actions.perform(Destination.Download, payload) }, locked),
             SplitChoice("Add to queue", AppIcons.AddToQueue, { actions.perform(Destination.AddToQueue, payload) }, locked),
             SplitChoice(
-                label = "Download",
+                label = downloadLabel,
                 icon = AppIcons.Download,
                 onClick = { actions.perform(Destination.Download, payload) },
                 refusal = locked ?: "Already on this device".takeIf { onDevice },
@@ -59,17 +60,18 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
         },
         tint = Color.White,
     )
-    if (onDevice || item.offline == OfflineState.PARTIAL) {
+    if (onDevice || partial) {
         IconAction(
-            icon = AppIcons.DownloadDone,
-            label = "Remove the download",
+            icon = if (partial) AppIcons.Delete else AppIcons.DownloadDone,
+            label = if (partial) "Remove partial download" else "Remove the download",
             onClick = { actions.removeDownloads(listOf(item.id), item.title) },
             tint = Color.White,
         )
-    } else {
+    }
+    if (!onDevice) {
         IconAction(
             icon = AppIcons.Download,
-            label = "Download",
+            label = downloadLabel,
             onClick = { actions.perform(Destination.Download, payload) },
             enabled = locked == null,
             tint = Color.White,
