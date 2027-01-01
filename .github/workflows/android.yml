@@ -26,7 +26,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Publish foc-cache 0.11.0 to mavenLocal (and run its unit tests) while
+      # Publish foc-cache 0.11.1 to mavenLocal (and run its unit tests) while
       # Maven Central publishing is gated on the Sonatype monthly limit.
       - name: Checkout foc-local-first-android (foc-cache)
         uses: actions/checkout@v4
