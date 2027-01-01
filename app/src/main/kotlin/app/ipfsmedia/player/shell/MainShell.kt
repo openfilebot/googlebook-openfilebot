@@ -177,7 +177,7 @@ fun MainShell(shell: ShellViewModel, installers: Set<EntryProviderInstaller>, si
     LaunchedEffect(playerState.isVideo) { if (!playerState.isVideo) fullscreen = false }
     LaunchedEffect(fullscreen) { signals.setFullscreen(fullscreen) }
 
-    NotificationPermission(wantsPlayback = playerState.playWhenReady)
+    PlaybackPermissions(shell, wantsPlayback = playerState.playWhenReady)
 
     // Keys nothing in the composition took arrive here from the activity. The handler reads
     // the state above when it is called, so it always acts on current values.
@@ -474,21 +474,38 @@ private fun Overlay(
     }
 }
 
-/**
- * Asks for the notification permission the first time something is played, never at launch.
- * Playback and the system's media controls work without it; only the notification needs it.
- */
+/** Ask in context, not on startup. A denial must not interrupt playback or prompt per network. */
 @Composable
-private fun NotificationPermission(wantsPlayback: Boolean) {
+private fun PlaybackPermissions(shell: ShellViewModel, wantsPlayback: Boolean) {
     val context = LocalContext.current
-    var asked by rememberSaveable { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(wantsPlayback) {
-        if (!wantsPlayback || asked) return@LaunchedEffect
-        asked = true
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val needsLan by shell.needsLanPermission.collectAsStateWithLifecycle()
+    val history = remember(context) { context.getSharedPreferences("playback-permissions", 0) }
+    var notificationsAsked by rememberSaveable { mutableStateOf(false) }
+    var requesting by rememberSaveable { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        requesting = false
+        shell.refreshLanPermission()
+    }
+    androidx.lifecycle.compose.LifecycleResumeEffect(shell) {
+        shell.refreshLanPermission()
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(wantsPlayback, needsLan, requesting) {
+        if (!wantsPlayback || requesting) return@LaunchedEffect
+        val permissions = buildList {
+            if (needsLan && !history.getBoolean("lan-requested", false)) {
+                add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                history.edit().putBoolean("lan-requested", true).apply()
+            }
+            if (!notificationsAsked && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        notificationsAsked = true
+        if (permissions.isNotEmpty()) {
+            requesting = true
+            launcher.launch(permissions.toTypedArray())
+        }
     }
 }
 

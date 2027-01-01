@@ -102,6 +102,7 @@ enum class Gate { Loading, NeedsWallet, Open }
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     private val wallet: WalletSession,
+    private val playbackCache: haven.mobile.core.cache.HavenCacheImpl,
     private val libraryRepository: LibraryRepository,
     private val userData: UserDataRepository,
     val player: PlayerConnection,
@@ -109,6 +110,9 @@ class ShellViewModel @Inject constructor(
     private val artwork: ArtworkStore,
     private val refresh: RefreshCoordinator,
 ) : ViewModel(), ItemActions {
+
+    val needsLanPermission = playbackCache.needsLanPermission
+    fun refreshLanPermission() = playbackCache.refreshLanPermission()
 
     private val undoStack = UndoStack()
     private val _events = MutableSharedFlow<ShellEvent>(extraBufferCapacity = 16)
