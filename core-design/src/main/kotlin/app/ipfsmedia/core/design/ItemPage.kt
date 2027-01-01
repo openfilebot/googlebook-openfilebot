@@ -32,7 +32,24 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
     val locked = item.lockedReason()
     val onDevice = item.offline == OfflineState.ON_DEVICE
     val partial = item.offline == OfflineState.PARTIAL
-    val downloadLabel = if (partial) "Finish download" else "Download"
+    val phase = LocalStages.current[item.id]?.download
+    val downloadLabel = phase?.action ?: if (partial) "Finish download" else "Download"
+    val downloadIcon = when (phase) {
+        DownloadPhase.QUEUED, DownloadPhase.RUNNING -> AppIcons.Pause
+        DownloadPhase.PAUSED, null -> AppIcons.Download
+    }
+    val downloadRefusal = when (phase) {
+        DownloadPhase.RUNNING, DownloadPhase.QUEUED -> null
+        DownloadPhase.PAUSED -> locked
+        null -> locked ?: "Already on this device".takeIf { onDevice }
+    }
+    val changeDownload: () -> Unit = {
+        when (phase) {
+            DownloadPhase.QUEUED, DownloadPhase.RUNNING -> actions.pauseDownload(item.id)
+            DownloadPhase.PAUSED -> actions.resumeDownload(item.id)
+            null -> actions.perform(Destination.Download, payload)
+        }
+    }
 
     MainActionButton(
         label = "Play",
@@ -46,9 +63,9 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
             SplitChoice("Add to queue", AppIcons.AddToQueue, { actions.perform(Destination.AddToQueue, payload) }, locked),
             SplitChoice(
                 label = downloadLabel,
-                icon = AppIcons.Download,
-                onClick = { actions.perform(Destination.Download, payload) },
-                refusal = locked ?: "Already on this device".takeIf { onDevice },
+                icon = downloadIcon,
+                onClick = changeDownload,
+                refusal = downloadRefusal,
             ),
         ),
     )
@@ -60,7 +77,7 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
         },
         tint = Color.White,
     )
-    if (onDevice || partial) {
+    if ((onDevice || partial) && (phase == null || phase == DownloadPhase.PAUSED)) {
         IconAction(
             icon = if (partial) AppIcons.Delete else AppIcons.DownloadDone,
             label = if (partial) "Remove partial download" else "Remove the download",
@@ -68,12 +85,12 @@ fun RowScope.ItemPageActions(item: LibraryItem) {
             tint = Color.White,
         )
     }
-    if (!onDevice) {
+    if (!onDevice || phase != null) {
         IconAction(
-            icon = AppIcons.Download,
+            icon = downloadIcon,
             label = downloadLabel,
-            onClick = { actions.perform(Destination.Download, payload) },
-            enabled = locked == null,
+            onClick = changeDownload,
+            enabled = downloadRefusal == null,
             tint = Color.White,
         )
     }

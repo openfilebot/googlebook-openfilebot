@@ -40,6 +40,8 @@ interface ItemActions {
      * destination: nothing is carried anywhere, and downloading again is how it is undone.
      */
     fun removeDownloads(recordKeys: List<String>, label: String)
+    fun pauseDownload(recordKey: String)
+    fun resumeDownload(recordKey: String)
 
     /** The user's playlists, for the tray and the menus. Read in composition, so it updates. */
     val playlists: List<PlaylistChoice>
@@ -49,6 +51,8 @@ private object NoItemActions : ItemActions {
     override fun perform(destination: Destination, payload: DragPayload, origin: Origin) = Unit
     override fun playFrom(entries: List<PlayableEntry>, startIndex: Int, label: String) = Unit
     override fun clearHistory() = Unit
+    override fun pauseDownload(recordKey: String) = Unit
+    override fun resumeDownload(recordKey: String) = Unit
     override fun removeDownloads(recordKeys: List<String>, label: String) = Unit
     override val playlists: List<PlaylistChoice> = emptyList()
 }
@@ -63,6 +67,12 @@ fun interface ArtworkSource {
 
 val LocalArtworkSource = compositionLocalOf { ArtworkSource { null } }
 
+enum class DownloadPhase(val status: String, val action: String) {
+    QUEUED("Download queued", "Pause download"),
+    RUNNING("Downloading…", "Pause download"),
+    PAUSED("Download paused", "Resume download"),
+}
+
 /** What the fetch-and-unlock pipeline is doing for one upload, as an item shows it. */
 @Immutable
 data class StageInfo(
@@ -70,7 +80,14 @@ data class StageInfo(
     val label: String,
     /** 0..1 when real byte counts exist; null while fetching, when there is no honest number. */
     val fraction: Float? = null,
+    val download: DownloadPhase? = null,
+    val showProgress: Boolean = true,
 )
+
+/** A concurrent playback stage owns the progress display, but never the download controls. */
+fun downloadStage(phase: DownloadPhase, playback: StageInfo?): StageInfo =
+    playback?.copy(download = phase)
+        ?: StageInfo(phase.status, download = phase, showProgress = phase == DownloadPhase.RUNNING)
 
 /**
  * Per record key: uploads being fetched, unlocked or downloaded right now. An item shows its

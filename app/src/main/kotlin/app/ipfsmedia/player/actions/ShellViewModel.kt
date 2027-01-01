@@ -6,7 +6,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ipfsmedia.core.design.ItemActions
+import app.ipfsmedia.core.design.DownloadPhase
 import app.ipfsmedia.core.design.StageInfo
+import app.ipfsmedia.core.design.downloadStage
 import app.ipfsmedia.core.design.ThemeMode
 import app.ipfsmedia.core.library.Destination
 import app.ipfsmedia.core.library.DragPayload
@@ -154,11 +156,19 @@ class ShellViewModel @Inject constructor(
     /** Uploads being fetched, unlocked or downloaded, as items show it on themselves. */
     val stages: StateFlow<Map<String, StageInfo>> =
         combine(player.working, downloads.states) { working, downloading ->
-            val fromDownloads = downloading
-                .filterValues { it is DownloadState.Running }
-                .mapValues { StageInfo(label = "Downloading…") }
-            // What staging says is more specific than "downloading", so it wins.
-            fromDownloads + working.mapValues { (_, stage) -> StageInfo(stage.step.label, stage.fraction) }
+            val visible = working.mapValuesTo(mutableMapOf()) { (_, stage) ->
+                StageInfo(stage.step.label, stage.fraction)
+            }
+            for ((key, state) in downloading) {
+                val phase = when (state) {
+                    DownloadState.Queued -> DownloadPhase.QUEUED
+                    DownloadState.Running -> DownloadPhase.RUNNING
+                    DownloadState.Paused -> DownloadPhase.PAUSED
+                    DownloadState.NeedsSignature, is DownloadState.Failed -> continue
+                }
+                visible[key] = downloadStage(phase, visible[key])
+            }
+            visible.toMap()
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     /** Bumped when a picture is extracted, so cards look again. */
@@ -318,6 +328,9 @@ class ShellViewModel @Inject constructor(
             )
         }
     }
+
+    override fun pauseDownload(recordKey: String) = downloads.pause(recordKey)
+    override fun resumeDownload(recordKey: String) = downloads.resume(recordKey)
 
     override fun removeDownloads(recordKeys: List<String>, label: String) {
         if (recordKeys.isEmpty()) return

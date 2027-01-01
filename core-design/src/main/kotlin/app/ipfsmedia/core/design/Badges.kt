@@ -241,6 +241,7 @@ fun StageIndicator(stage: StageInfo, modifier: Modifier = Modifier, showLabel: B
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (!stage.showProgress) return@Column
         val fraction = stage.fraction
         if (fraction != null) {
             LinearWavyProgressIndicator(
