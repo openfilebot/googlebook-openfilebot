@@ -26,14 +26,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Publish foc-cache 0.11.1 to mavenLocal (and run its unit tests) while
-      # Maven Central publishing is gated on the Sonatype monthly limit.
-      - name: Checkout foc-local-first-android (foc-cache)
-        uses: actions/checkout@v4
-        with:
-          repository: openfilebot/foc-local-first-android
-          path: _deps/foc-local-first-android
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -95,15 +87,6 @@ jobs:
 
       - name: Build vetkeys native libraries
         run: bash tools/build-vetkeys-android.sh
-
-      - name: Test and publish foc-cache to mavenLocal
-        working-directory: _deps/foc-local-first-android
-        run: |
-          chmod +x gradlew
-          echo "sdk.dir=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" > local.properties
-          echo "org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8" >> gradle.properties
-          ./gradlew :foc-cache:testDebugUnitTest :foc-cache:publishToMavenLocal --no-daemon --console=plain
-          ls -R ~/.m2/repository/io/github/haven-hvn/foc-cache
 
       - name: Unit tests
         run: |

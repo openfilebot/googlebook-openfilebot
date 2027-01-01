@@ -18,12 +18,11 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        mavenLocal()
         google()
         mavenCentral()
         // Reown (WalletConnect) pulls a few transitive artifacts from JitPack.
-        maven(url = "https://jitpack.io")
-        maven(url = "https://central.sonatype.com/repository/maven-snapshots/")
+        maven(url = "https://jitpack.io") { content { excludeModule("io.github.haven-hvn", "foc-cache") } }
+        maven(url = "https://central.sonatype.com/repository/maven-snapshots/") { content { excludeModule("io.github.haven-hvn", "foc-cache") } }
     }
 }
 
