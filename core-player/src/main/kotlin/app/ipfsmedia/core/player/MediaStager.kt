@@ -7,6 +7,7 @@ import app.ipfsmedia.core.library.LibraryRepository
 import app.ipfsmedia.core.library.PlaybackMode
 import app.ipfsmedia.core.library.readId3Chapters
 import cloud.filecoin.foc.cache.PieceRef
+import cloud.filecoin.foc.cache.RawContentReader
 import haven.mobile.core.cache.FblPieceSource
 import haven.mobile.core.cache.HavenCache
 import haven.mobile.core.cache.PieceByteSource
@@ -307,8 +308,7 @@ class MediaStager @Inject constructor(
     ) {
         scope.launch {
             runCatching { mediaRepository.noteResidencyChanged(ctx.media.id) }
-            val isFbl = pieceSource is FblPieceSource
-            if (isFbl && ctx.media.kind == MediaKind.VIDEO && !havenCache.storesUnlocked()) {
+            if (ctx.media.kind == MediaKind.VIDEO && !havenCache.storesUnlocked()) {
                 runCatching { mediaRepository.noteAccessed(ctx.media.id) }
                 return@launch
             }
@@ -389,7 +389,17 @@ class MediaStager @Inject constructor(
         // Chapters and artwork are read from a staged file; materialize in the background so
         // album expansion and cover art still arrive, just after playback has started.
         if (ctx.media.kind == MediaKind.AUDIO || ctx.media.kind == MediaKind.VIDEO) {
-            scope.launch { runCatching { stage(request) } }
+            scope.launch {
+                runCatching {
+                    // Video playback has no chapters to extract. In ciphertext-only mode
+                    // never materialize a second, full plaintext copy just for artwork.
+                    if (ctx.media.kind == MediaKind.VIDEO && !havenCache.storesUnlocked()) {
+                        mediaRepository.noteAccessed(ctx.media.id)
+                    } else {
+                        stage(request)
+                    }
+                }
+            }
         }
     }
 
@@ -419,6 +429,18 @@ class MediaStager @Inject constructor(
             null
         }
     }
+
+    /** The shared reader already removed the CAR framing. Never strip a logical payload twice. */
+    private fun verifiedPayload(reader: RawContentReader): Flow<ByteArray> = flow {
+        var offset = 0L
+        while (offset < reader.length) {
+            val count = minOf(reader.length - offset, FBL_READ_CHUNK_BYTES.toLong()).toInt()
+            val bytes = reader.readAt(offset, count)
+            if (bytes.size != count) throw java.io.IOException("Incomplete verified playback range")
+            emit(bytes)
+            offset += count
+        }
+    }.flowOn(Dispatchers.IO)
 
     /** The FBL stored blob as a sequential flow, for the staged materialize path. */
     private fun fblPayloadFlow(source: haven.mobile.core.cache.PieceByteSource): Flow<ByteArray> = flow {
@@ -558,14 +580,15 @@ class MediaStager @Inject constructor(
             // if a later stage is cancelled or fails. FBL large files have no single
             // piece to install — their leaves cache inside foc as they are read — so
             // an opened FBL source replaces this stage.
-            val fblSource = openFblSource(ctx)
+            var verified = havenCache.openPlaybackRaw(ctx.piece)
+            val fblSource = if (verified == null) openFblSource(ctx) else null
             try {
                 val effectiveCtx = if (fblSource != null && ctx.declaredContentBytes == null) {
                     ctx.copy(declaredContentBytes = fblSource.totalBytes)
                 } else {
                     ctx
                 }
-                val pieceFetchedFromNetwork = if (fblSource != null) {
+                val pieceFetchedFromNetwork = if (verified != null || fblSource != null) {
                     false
                 } else {
                     ensurePieceCachedStage(effectiveCtx)
@@ -573,7 +596,8 @@ class MediaStager @Inject constructor(
 
                 // Stage 3: Materialize playable plaintext from the cached piece into either
                 // UnlockedStore ("Keep unlocked content" on) or PlaintextSpool (off).
-                val playableFile = materializePlayableStage(effectiveCtx, contentKey, fblSource)
+                if (pieceFetchedFromNetwork) verified = havenCache.openPlaybackRaw(ctx.piece)
+                val playableFile = materializePlayableStage(effectiveCtx, contentKey, fblSource, verified)
 
                 // Stage 4: Extract chapters & artwork, update residency, and emit Staged.
                 val finished = indexAndEmitStage(
@@ -587,6 +611,7 @@ class MediaStager @Inject constructor(
                 _states.update { it - key }
                 return finished
             } finally {
+                runCatching { verified?.close() }
                 runCatching { fblSource?.close() }
             }
         } catch (e: CancellationException) {
@@ -732,7 +757,8 @@ class MediaStager @Inject constructor(
     private suspend fun materializePlayableStage(
         ctx: StageContext,
         contentKey: ByteArray?,
-        fblSource: PieceByteSource? = null,
+        fblSource: PieceByteSource?,
+        verified: RawContentReader?,
     ): File {
         val keepUnlocked = havenCache.storesUnlocked()
         val cid = ctx.piece.pieceCid
@@ -750,6 +776,7 @@ class MediaStager @Inject constructor(
         // (foc.streamFbl: 1x coroutine-cancellable pass per leaf with zero runBlocking).
         // Custom test PieceByteSource fakes keep fblPayloadFlow(fblSource).
         val payload: Flow<ByteArray> = when {
+            verified != null -> verifiedPayload(verified)
             fblSource is FblPieceSource -> havenCache.streamLive(ctx.piece)
             fblSource != null -> fblPayloadFlow(fblSource)
             else -> havenCache.stream(ctx.piece).stripCarContainer { received, emitted ->
