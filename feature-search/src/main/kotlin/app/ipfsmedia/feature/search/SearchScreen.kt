@@ -27,6 +27,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -88,6 +93,18 @@ private enum class Group(val label: String) {
 /** Results with the query that produced them, so stale results can be told from current ones. */
 private data class Searched(val query: String, val results: SearchResults)
 
+internal enum class SearchPhase { HINT, WAITING, EMPTY_LIBRARY, NO_MATCH, RESULTS }
+
+internal fun searchPhase(query: String, completed: String, ready: Boolean, emptyLibrary: Boolean, noMatch: Boolean) =
+    when {
+        query.isBlank() -> SearchPhase.HINT
+        !ready -> SearchPhase.WAITING
+        emptyLibrary -> SearchPhase.EMPTY_LIBRARY
+        query != completed -> SearchPhase.WAITING
+        noMatch -> SearchPhase.NO_MATCH
+        else -> SearchPhase.RESULTS
+    }
+
 /**
  * Search, over what the last refresh stored: albums, songs (of albums that have been fetched),
  * videos, uploaders and DataDAOs.
@@ -124,6 +141,12 @@ fun SearchScreen() {
         }
     }
 
+    fun editQuery(value: String) {
+        if (query.trim() != value.trim()) selectedSong = null
+        if (value.isBlank()) onlyGroup = null
+        query = value
+    }
+
     val trimmed = query.trim()
     val searched by produceState(initialValue = Searched("", SearchResults()), trimmed, library) {
         if (trimmed.isEmpty()) {
@@ -136,7 +159,8 @@ fun SearchScreen() {
         value = Searched(trimmed, results)
     }
     val results = searched.results
-    val waiting = trimmed.isNotEmpty() && searched.query != trimmed
+    val emptyLibrary = library.items.isEmpty() && library.daos.isEmpty() && library.uploaders.isEmpty()
+    val phase = searchPhase(trimmed, searched.query, library.ready, emptyLibrary, results.isEmpty)
     val groups = remember(results) { Group.entries.filter { it.count(results) > 0 } }
     val only = groups.firstOrNull { it.name == onlyGroup }
     val openItem: (LibraryItem) -> Unit = { navigator.open(mediaRoute(it.id, it.kind == ItemKind.VIDEO)) }
@@ -150,7 +174,7 @@ fun SearchScreen() {
                 )
                 OutlinedTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = ::editQuery,
                     singleLine = true,
                     shape = Radius.pill,
                     placeholder = { Text("Albums, songs, videos, uploaders, DataDAOs") },
@@ -163,7 +187,7 @@ fun SearchScreen() {
                                 icon = AppIcons.Close,
                                 label = "Clear the search",
                                 onClick = {
-                                    query = ""
+                                    editQuery("")
                                     runCatching { fieldFocus.requestFocus() }
                                 },
                             )
@@ -174,17 +198,25 @@ fun SearchScreen() {
                         .fillMaxWidth()
                         .widthIn(max = Sizes.readingWidth)
                         .focusRequester(fieldFocus)
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
+                                editQuery("")
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .semantics { contentDescription = "Search" },
                 )
             }
         }
 
-        when {
-            trimmed.isEmpty() -> fullWidth(key = "hint") {
+        when (phase) {
+            SearchPhase.HINT -> fullWidth(key = "hint") {
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "Find something to play",
-                    body = if (library.ready && library.items.isEmpty()) {
+                    body = if (library.ready && emptyLibrary) {
                         "There is nothing on this device to search yet. Refresh from Home first."
                     } else {
                         "Type a title, an uploader's name or address, or a DataDAO. A song is found once its album has been fetched."
@@ -192,14 +224,22 @@ fun SearchScreen() {
                 )
             }
 
-            waiting && results.isEmpty -> items(
+            SearchPhase.EMPTY_LIBRARY -> fullWidth(key = "empty-library") {
+                EmptyState(
+                    icon = AppIcons.Search,
+                    title = "No library to search yet",
+                    body = "Refresh from Home to load the catalogue on this device.",
+                )
+            }
+
+            SearchPhase.WAITING -> items(
                 count = SKELETON_ROWS,
                 key = { "skeleton-$it" },
                 span = { GridItemSpan(maxLineSpan) },
                 contentType = { "rowSkeleton" },
             ) { MediaRowSkeleton() }
 
-            results.isEmpty -> fullWidth(key = "none") {
+            SearchPhase.NO_MATCH -> fullWidth(key = "none") {
                 EmptyState(
                     icon = AppIcons.Search,
                     title = "Nothing found for “$trimmed”",
@@ -208,7 +248,7 @@ fun SearchScreen() {
                 )
             }
 
-            else -> {
+            SearchPhase.RESULTS -> {
                 if (groups.size > 1) {
                     fullWidth(key = "groups", contentType = "filters") {
                         FilterChips(
