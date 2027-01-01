@@ -15,7 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,6 +48,15 @@ import app.ipfsmedia.core.library.countOf
 import app.ipfsmedia.core.library.formatClock
 import app.ipfsmedia.core.player.QueueRow
 import app.ipfsmedia.player.actions.ShellViewModel
+import kotlinx.coroutines.launch
+
+/** Player indices, rather than titles or record keys, distinguish repeated tracks. */
+internal fun playingPosition(current: Int, size: Int, shuffled: Boolean, order: List<Int>): Int =
+    when {
+        current !in 0 until size -> -1
+        shuffled -> order.indexOf(current)
+        else -> current
+    }
 
 /**
  * The queue: dark in both themes, a pane of the shell. What is playing, then what is up next
@@ -60,17 +71,26 @@ fun QueuePane(shell: ShellViewModel, onClose: () -> Unit, modifier: Modifier = M
     val state by shell.playerState.collectAsStateWithLifecycle()
     val actions = LocalItemActions.current
     val library = LocalLibraryState.current
-    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val player = shell.player
 
     // Shown in play order. Each row keeps its index in the player's list, which is what a move
     // or an insert refers to.
-    val shown: List<Pair<Int, QueueRow>> = remember(state.queue, state.playOrder, state.currentIndex) {
+    val shown: List<Pair<Int, QueueRow>> = remember(state.queue, state.playOrder, state.shuffle) {
         if (state.shuffle) {
             state.playOrder.mapNotNull { index -> state.queue.getOrNull(index)?.let { index to it } }
         } else {
             state.queue.mapIndexed { index, row -> index to row }
         }
+    }
+
+    val position = remember(shown, state.currentIndex, state.shuffle) {
+        playingPosition(state.currentIndex, state.queue.size, state.shuffle, shown.map { it.first })
+    }
+    val listState = rememberLazyListState()
+    // Wait for the first usable timeline. Subsequent track changes must not interrupt browsing.
+    LaunchedEffect(position >= 0) {
+        if (position >= 0) listState.scrollToItem(position)
     }
 
     AlwaysDark {
@@ -93,6 +113,13 @@ fun QueuePane(shell: ShellViewModel, onClose: () -> Unit, modifier: Modifier = M
                             text = if (state.isEmpty) "Empty" else countOf(state.queue.size, "item"),
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textSecondary,
+                        )
+                    }
+                    if (position >= 0 && shown.size > 1) {
+                        IconAction(
+                            icon = AppIcons.Playing,
+                            label = "Show current item",
+                            onClick = { scope.launch { listState.animateScrollToItem(position) } },
                         )
                     }
                     IconAction(
@@ -149,7 +176,9 @@ fun QueuePane(shell: ShellViewModel, onClose: () -> Unit, modifier: Modifier = M
                             }
                             // In list order the playing row can be anywhere; in shuffle order it is first.
                             val upNextStartsAt = if (state.shuffle) 1 else state.currentIndex + 1
-                            if (position == upNextStartsAt) {
+                            if (index == state.currentIndex) {
+                                GroupLabel(text = "Current item", modifier = Modifier.padding(start = Space.x2, bottom = Space.x1))
+                            } else if (position == upNextStartsAt) {
                                 GroupLabel(text = "Up next", modifier = Modifier.padding(start = Space.x2, top = Space.x2, bottom = Space.x1))
                             }
                             MediaRow(
