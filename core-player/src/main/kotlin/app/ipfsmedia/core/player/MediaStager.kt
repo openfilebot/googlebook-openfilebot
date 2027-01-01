@@ -145,6 +145,7 @@ class MediaStager @Inject constructor(
         val media: MediaItem,
         val piece: PieceRef,
         val declaredContentBytes: Long? = null,
+        val opening: PlaybackSessions.Opening? = null,
     ) {
         val totalBytes: Long?
             get() = media.sizeBytes ?: declaredContentBytes ?: piece.size.takeIf { it > 0 }
@@ -232,7 +233,7 @@ class MediaStager @Inject constructor(
     }
 
     /** Live streaming sessions by record key; closed on [forget]/[forgetAll]. */
-    private val streamingSessions = ConcurrentHashMap<String, StreamingSession>()
+    private val streamingSessions = PlaybackSessions { walletSession.address.value }
 
     private fun preparationFor(session: StreamingSession, encrypted: Boolean): StreamingPreparation =
         if (encrypted) StreamingPreparation.FeeStream(session) else StreamingPreparation.PlainStream(session)
@@ -251,8 +252,8 @@ class MediaStager @Inject constructor(
         source: dev.ic.kotlin.crypto.fee.FeeRangeSource,
         pieceSource: PieceByteSource?,
     ): StreamingPreparation {
-        try {
-            val session = if (ctx.media.isEncrypted) {
+        val session = try {
+            if (ctx.media.isEncrypted) {
                 val key = contentKey ?: throw IllegalStateException("encrypted piece without a key")
                 val env = (source as? DeviceRawSource)?.envelope ?: dev.ic.kotlin.crypto.fee.Fee.readEnvelope(source)
                 val plaintextLength = env.plaintextLengthLong
@@ -283,16 +284,13 @@ class MediaStager @Inject constructor(
                     onVerifiedComplete = { onStreamingPieceVerified(ctx, request, pieceSource) },
                 )
             }
-            val existing = streamingSessions.putIfAbsent(ctx.recordKey, session)
-            if (existing != null) {
-                session.close()
-                return preparationFor(existing, ctx.media.isEncrypted)
-            }
-            return preparationFor(session, ctx.media.isEncrypted)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             runCatching { (source as? java.io.Closeable)?.close() }
             throw e
         }
+        val winner = streamingSessions.publish(requireNotNull(ctx.opening), session)
+        if (winner !== session) return preparationFor(winner, ctx.media.isEncrypted)
+        return preparationFor(session, ctx.media.isEncrypted)
     }
 
     /**
@@ -333,10 +331,17 @@ class MediaStager @Inject constructor(
             return StreamingPreparation.PlayFile(stage(request))
         }
         fastPath(request)?.let { return StreamingPreparation.PlayFile(it) }
-        val ctx = resolveContext(request)
-        streamingSessions[request.recordKey]
-            ?.takeIf { it.pieceCid == ctx.piece.pieceCid && !it.isClosed }
-            ?.let { return preparationFor(it, ctx.media.isEncrypted) }
+        val opening = streamingSessions.begin(request.recordKey)
+        return try {
+            val ctx = resolveContext(request).copy(opening = opening)
+            val live = streamingSessions.resolve(opening, ctx.wallet, ctx.media)
+            if (live != null) preparationFor(live, ctx.media.isEncrypted) else openStream(request, ctx)
+        } finally {
+            streamingSessions.finish(opening)
+        }
+    }
+
+    private suspend fun openStream(request: StageRequest, ctx: StageContext): StreamingPreparation {
         findPlayableArtifact(ctx.piece.pieceCid)?.let { existing ->
             indexAndEmitStage(ctx, existing, newlyFetched = false)
             _states.update { it - request.recordKey }
@@ -444,7 +449,6 @@ class MediaStager @Inject constructor(
         return try {
             sessionPreparation(ctx, request, contentKey, source, pieceSource = fbl)
         } catch (e: CancellationException) {
-            runCatching { source.close() }
             throw e
         } catch (e: Exception) {
             if (e is java.io.InterruptedIOException) throw e
@@ -453,7 +457,6 @@ class MediaStager @Inject constructor(
                 ctx.recordKey,
                 e.message,
             )
-            runCatching { source.close() }
             null
         }
     }
@@ -486,7 +489,6 @@ class MediaStager @Inject constructor(
         return try {
             sessionPreparation(ctx, request, contentKey, source, pieceSource = piece)
         } catch (e: CancellationException) {
-            runCatching { source.close() }
             throw e
         } catch (e: Exception) {
             if (e is java.io.InterruptedIOException) throw e
@@ -495,7 +497,6 @@ class MediaStager @Inject constructor(
                 ctx.recordKey,
                 e.message,
             )
-            runCatching { source.close() }
             null
         }
     }
@@ -503,7 +504,7 @@ class MediaStager @Inject constructor(
     /** Drops the remembered file for [recordKey]; used when its download is removed. */
     fun forget(recordKey: String) {
         ready.remove(recordKey)
-        streamingSessions.remove(recordKey)?.let { runCatching { it.close() } }
+        streamingSessions.forget(recordKey)
         clearFailure(recordKey)
     }
 
@@ -514,7 +515,6 @@ class MediaStager @Inject constructor(
             tasks.clear()
         }
         ready.clear()
-        streamingSessions.values.forEach { runCatching { it.close() } }
         streamingSessions.clear()
         consents.clear()
         recentFailures.clear()
